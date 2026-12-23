@@ -494,6 +494,10 @@ const CompactFilterContainer: React.FC<{
   } | null>(null);
   const [checkedValues, setCheckedValues] = useState<unknown[]>([]);
   const [tagsOverflow, setTagsOverflow] = useState(false);
+  // 自定义 overlay 滚动条 thumb 的位置/宽度（px，相对标签区宽度）；
+  // 拖拉中强制显示，避免指针移出框体时消失。
+  const [scrollThumb, setScrollThumb] = useState({ left: 0, width: 0 });
+  const [scrollbarDragging, setScrollbarDragging] = useState(false);
   /** 本次通过添加区新插入、尚未确认取值的空标签，放弃编辑时移除 */
   const pendingNewKeyRef = useRef<string | null>(null);
   /** 范围/通用面板打开时的值快照，取消时回滚 */
@@ -508,9 +512,37 @@ const CompactFilterContainer: React.FC<{
   /** 标签区当前是否贴在尾部：贴尾时内容变宽/容器变窄都重新滚到尾部，
    * 保证最后一个标签完整可见；用户手动拖离尾部后不再强行拉回。 */
   const atTailRef = useRef(true);
+  // 同步 overlay 滚动条 thumb：宽度按 clientWidth/scrollWidth 比例，
+  // 位置按 scrollLeft 在可滚动距离中的占比。
+  const updateScrollThumb = () => {
+    const el = tagsRef.current;
+    if (!el) return;
+    const { scrollWidth, clientWidth, scrollLeft } = el;
+    if (scrollWidth <= clientWidth + 1) {
+      setScrollThumb((prev) =>
+        prev.width === 0 ? prev : { left: 0, width: 0 },
+      );
+      return;
+    }
+    const width = Math.max(
+      24,
+      Math.round((clientWidth * clientWidth) / scrollWidth),
+    );
+    const maxScroll = scrollWidth - clientWidth;
+    const left = Math.round(
+      (Math.min(Math.max(scrollLeft, 0), maxScroll) / maxScroll) *
+        (clientWidth - width),
+    );
+    setScrollThumb((prev) =>
+      prev.left === left && prev.width === width ? prev : { left, width },
+    );
+  };
   const scrollTagsToTail = () => {
     const el = tagsRef.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+    if (el) {
+      el.scrollLeft = el.scrollWidth;
+      updateScrollThumb();
+    }
   };
   const scheduleScrollTagsToTail = () => {
     // 新增标签的文案回填、suffix 图标出现都会在首帧之后改变可滚动宽度，
@@ -520,6 +552,46 @@ const CompactFilterContainer: React.FC<{
       requestAnimationFrame(scrollTagsToTail);
     });
     window.setTimeout(scrollTagsToTail, 80);
+  };
+  // 拖拉 overlay 滚动条：thumb 上按下后跟随指针换算 scrollLeft；
+  // 点轨道空白处跳到对应位置。指针事件不冒泡到框体，避免打开添加面板。
+  const handleScrollbarPointerDown = (
+    event: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    const el = tagsRef.current;
+    if (!el || disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const track = event.currentTarget;
+    const trackRect = track.getBoundingClientRect();
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 0) return;
+    const thumbWidth = scrollThumb.width || 24;
+    const travel = Math.max(1, trackRect.width - thumbWidth);
+    const isThumb = (event.target as HTMLElement).closest(
+      `[data-testid="compact-filter-scrollbar-thumb"]`,
+    );
+    if (!isThumb) {
+      // 点轨道：thumb 中心跳到点击处
+      const ratio =
+        (event.clientX - trackRect.left - thumbWidth / 2) / travel;
+      el.scrollLeft = Math.min(Math.max(ratio, 0), 1) * maxScroll;
+    }
+    const startX = event.clientX;
+    const startScrollLeft = el.scrollLeft;
+    setScrollbarDragging(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      el.scrollLeft =
+        startScrollLeft +
+        ((moveEvent.clientX - startX) / travel) * maxScroll;
+    };
+    const onUp = () => {
+      setScrollbarDragging(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   const activeFields = activeKeys
@@ -567,6 +639,7 @@ const CompactFilterContainer: React.FC<{
       const el = tagsRef.current;
       if (!el) return;
       setTagsOverflow(el.scrollWidth > el.clientWidth + 1);
+      updateScrollThumb();
       if (atTailRef.current) scheduleScrollTagsToTail();
     };
     measure();
@@ -1213,18 +1286,53 @@ const CompactFilterContainer: React.FC<{
             prefix: activeFields.length ? (
               <div
                 className={clsx(
-                  `${compactFilterClassName}-tags`,
-                  `${compactFilterClassName}-tags-${overflow}`,
+                  `${compactFilterClassName}-tags-wrap`,
                   hashId,
                 )}
-                ref={tagsRef}
-                onScroll={(event) => {
-                  const el = event.currentTarget;
-                  atTailRef.current =
-                    el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
-                }}
               >
-                {activeFields.map(renderChip)}
+                <div
+                  className={clsx(
+                    `${compactFilterClassName}-tags`,
+                    `${compactFilterClassName}-tags-${overflow}`,
+                    hashId,
+                  )}
+                  ref={tagsRef}
+                  onScroll={(event) => {
+                    const el = event.currentTarget;
+                    atTailRef.current =
+                      el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
+                    updateScrollThumb();
+                  }}
+                >
+                  {activeFields.map(renderChip)}
+                </div>
+                {overflow === 'scroll' && tagsOverflow ? (
+                  // 自定义 overlay 滚动条：绝对定位贴底，hover 显示可拖拉，
+                  // 不占布局，hover 前后组件高度/宽度不变。
+                  <div
+                    className={clsx(
+                      `${compactFilterClassName}-scrollbar`,
+                      scrollbarDragging &&
+                        `${compactFilterClassName}-scrollbar-dragging`,
+                      hashId,
+                    )}
+                    data-testid="compact-filter-scrollbar"
+                    onPointerDown={handleScrollbarPointerDown}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <div
+                      className={clsx(
+                        `${compactFilterClassName}-scrollbar-thumb`,
+                        hashId,
+                      )}
+                      data-testid="compact-filter-scrollbar-thumb"
+                      style={{
+                        left: scrollThumb.left,
+                        width: scrollThumb.width,
+                      }}
+                    />
+                  </div>
+                ) : null}
               </div>
             ) : undefined,
             suffix: (

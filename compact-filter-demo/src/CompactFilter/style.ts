@@ -146,36 +146,65 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
         alignItems: 'center',
         gap: token.marginXXS,
       },
+      '&-tags-wrap': {
+        position: 'relative',
+        flex: 1,
+        minWidth: 0,
+        display: 'flex',
+        alignItems: 'center',
+      },
       '&-tags-scroll': {
         flexWrap: 'nowrap',
         overflowX: 'auto',
-        // 默认隐藏滚动条（DevUI 形态）；标签溢出时鼠标 hover 到框体，
-        // 下方出现细横向滚动条，用户可拖拉查看被裁掉的条件。
-        // 未溢出时 overflow 不触发，滚动条不会出现。
+        // 原生滚动条始终隐藏：非 overlay 滚动条的浏览器/系统上，
+        // hover 时出现原生滚动条会占布局高度、撑高整个组件。
+        // 改用下方绝对定位的自定义 overlay 滚动条，不占布局。
         scrollbarWidth: 'none',
         '&::-webkit-scrollbar': {
           display: 'none',
-          height: 6,
+          width: 0,
+          height: 0,
         },
-        '&::-webkit-scrollbar-track': {
-          background: 'transparent',
+      },
+      // 自定义 overlay 横向滚动条：绝对定位贴在标签区底部内侧，
+      // hover 框体且标签溢出时显示，可拖拉；不占布局、不改变组件尺寸。
+      '&-scrollbar': {
+        position: 'absolute',
+        insetInlineStart: 0,
+        insetInlineEnd: 0,
+        bottom: -4,
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: 'transparent',
+        opacity: 0,
+        pointerEvents: 'none',
+        transition: `opacity ${token.motionDurationMid}`,
+        zIndex: 1,
+      },
+      '&-scrollbar-thumb': {
+        position: 'absolute',
+        top: 0,
+        height: '100%',
+        borderRadius: 2,
+        backgroundColor: token.colorFill,
+        cursor: 'grab',
+        '&:hover': {
+          backgroundColor: token.colorFillSecondary,
         },
-        '&::-webkit-scrollbar-thumb': {
-          borderRadius: 3,
-          backgroundColor: token.colorFill,
-          '&:hover': {
-            backgroundColor: token.colorFillSecondary,
-          },
+        '&:active': {
+          cursor: 'grabbing',
+          backgroundColor: token.colorFillSecondary,
         },
       },
       '&-box-wrap:hover': {
-        [`${token.componentCls}-tags-scroll`]: {
-          scrollbarWidth: 'thin',
-          scrollbarColor: `${token.colorFill} transparent`,
-          '&::-webkit-scrollbar': {
-            display: 'block',
-          },
+        [`${token.componentCls}-scrollbar`]: {
+          opacity: 1,
+          pointerEvents: 'auto',
         },
+      },
+      '&-scrollbar-dragging': {
+        opacity: 1,
+        pointerEvents: 'auto',
       },
       '&-tags-collapse': {
         flexWrap: 'wrap',
