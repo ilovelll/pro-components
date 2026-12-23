@@ -25,7 +25,7 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
         minWidth: 0,
       },
       // antd Input.Search 适配：chips 在 prefix 中可收缩滚动，
-      // 尾部 input 保留最小宽度；collapse 时 affix wrapper 换行、搜索按钮拉满高度。
+      // 尾部 input 保留最小宽度；wrap 时 affix wrapper 换行、搜索按钮拉满高度。
       '&-search': {
         width: '100%',
         [`${token.antCls}-input-affix-wrapper`]: {
@@ -68,7 +68,7 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
           },
         },
       },
-      '&-search-collapse': {
+      '&-search-wrap-mode': {
         [`${token.antCls}-input-affix-wrapper`]: {
           flexWrap: 'wrap',
           rowGap: token.marginXXS,
@@ -223,7 +223,7 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
           backgroundColor: token.colorTextQuaternary,
         },
       },
-      '&-tags-collapse': {
+      '&-tags-wrap-mode': {
         flexWrap: 'wrap',
         rowGap: token.marginXXS,
       },
@@ -327,6 +327,13 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
         fontSize: token.fontSize,
         lineHeight: token.lineHeight,
         whiteSpace: 'nowrap',
+      },
+      '&-menu-item:disabled': {
+        color: token.colorTextDisabled,
+        cursor: 'not-allowed',
+        '&:hover': {
+          backgroundColor: 'transparent',
+        },
       },
       '&-menu-item-selected': {
         color: token.colorPrimary,

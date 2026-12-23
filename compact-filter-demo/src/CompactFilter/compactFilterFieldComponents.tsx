@@ -36,6 +36,7 @@ export type CompactFilterFieldKind =
 const createCompactFilterField = (
   Field: React.ComponentType<Record<string, unknown>>,
   kind: CompactFilterFieldKind,
+  options?: { password?: boolean; valueType?: string },
 ) => {
   const FieldWrapper = (props: Record<string, unknown>) => {
     const { proFieldProps, ...rest } = props;
@@ -50,40 +51,95 @@ const createCompactFilterField = (
   (
     FieldWrapper as { compactFilterKind?: CompactFilterFieldKind }
   ).compactFilterKind = kind;
+  if (options?.valueType) {
+    (
+      FieldWrapper as { compactFilterValueType?: string }
+    ).compactFilterValueType = options.valueType;
+  }
+  if (options?.password) {
+    (
+      FieldWrapper as { compactFilterPassword?: boolean }
+    ).compactFilterPassword = true;
+  }
   return FieldWrapper;
 };
 
 /** 挂在 `CompactFilter` 上的字段助手（`CompactFilter.select` 等），清单与 LightFilter 对齐 */
 export const compactFilterFieldComponents = {
-  input: createCompactFilterField(ProFormText, 'text'),
-  password: createCompactFilterField(ProFormText.Password, 'text'),
-  text: createCompactFilterField(ProFormText, 'text'),
-  textArea: createCompactFilterField(ProFormTextArea, 'text'),
-  select: createCompactFilterField(ProFormSelect, 'select'),
-  searchSelect: createCompactFilterField(ProFormSelect.SearchSelect, 'select'),
-  treeSelect: createCompactFilterField(ProFormTreeSelect, 'generic'),
-  cascader: createCompactFilterField(ProFormCascader, 'generic'),
-  digit: createCompactFilterField(ProFormDigit, 'generic'),
-  digitRange: createCompactFilterField(ProFormDigitRange, 'range'),
-  slider: createCompactFilterField(ProFormSlider, 'generic'),
-  date: createCompactFilterField(ProFormDatePicker, 'generic'),
-  dateTime: createCompactFilterField(ProFormDateTimePicker, 'generic'),
-  time: createCompactFilterField(ProFormTimePicker, 'generic'),
-  timeRange: createCompactFilterField(ProFormTimeRangePicker, 'range'),
-  dateRange: createCompactFilterField(ProFormDateRangePicker, 'range'),
-  dateTimeRange: createCompactFilterField(ProFormDateTimeRangePicker, 'range'),
-  weekRange: createCompactFilterField(ProFormDateWeekRangePicker, 'range'),
-  monthRange: createCompactFilterField(ProFormDateMonthRangePicker, 'range'),
+  input: createCompactFilterField(ProFormText, 'text', { valueType: 'text' }),
+  password: createCompactFilterField(ProFormText.Password, 'text', {
+    password: true,
+    valueType: 'password',
+  }),
+  text: createCompactFilterField(ProFormText, 'text', { valueType: 'text' }),
+  textArea: createCompactFilterField(ProFormTextArea, 'text', {
+    valueType: 'textarea',
+  }),
+  select: createCompactFilterField(ProFormSelect, 'select', {
+    valueType: 'select',
+  }),
+  searchSelect: createCompactFilterField(ProFormSelect.SearchSelect, 'select', {
+    valueType: 'select',
+  }),
+  treeSelect: createCompactFilterField(ProFormTreeSelect, 'generic', {
+    valueType: 'treeSelect',
+  }),
+  cascader: createCompactFilterField(ProFormCascader, 'generic', {
+    valueType: 'cascader',
+  }),
+  digit: createCompactFilterField(ProFormDigit, 'generic', {
+    valueType: 'digit',
+  }),
+  digitRange: createCompactFilterField(ProFormDigitRange, 'range', {
+    valueType: 'digitRange',
+  }),
+  slider: createCompactFilterField(ProFormSlider, 'generic', {
+    valueType: 'slider',
+  }),
+  date: createCompactFilterField(ProFormDatePicker, 'generic', {
+    valueType: 'date',
+  }),
+  dateTime: createCompactFilterField(ProFormDateTimePicker, 'generic', {
+    valueType: 'dateTime',
+  }),
+  time: createCompactFilterField(ProFormTimePicker, 'generic', {
+    valueType: 'time',
+  }),
+  timeRange: createCompactFilterField(ProFormTimeRangePicker, 'range', {
+    valueType: 'timeRange',
+  }),
+  dateRange: createCompactFilterField(ProFormDateRangePicker, 'range', {
+    valueType: 'dateRange',
+  }),
+  dateTimeRange: createCompactFilterField(ProFormDateTimeRangePicker, 'range', {
+    valueType: 'dateTimeRange',
+  }),
+  weekRange: createCompactFilterField(ProFormDateWeekRangePicker, 'range', {
+    valueType: 'dateWeekRange',
+  }),
+  monthRange: createCompactFilterField(ProFormDateMonthRangePicker, 'range', {
+    valueType: 'dateMonthRange',
+  }),
   quarterRange: createCompactFilterField(
     ProFormDateQuarterRangePicker,
     'range',
+    { valueType: 'dateQuarterRange' },
   ),
-  yearRange: createCompactFilterField(ProFormDateYearRangePicker, 'range'),
+  yearRange: createCompactFilterField(ProFormDateYearRangePicker, 'range', {
+    valueType: 'dateYearRange',
+  }),
   timePickerRange: createCompactFilterField(
     ProFormTimePicker.RangePicker,
     'range',
+    { valueType: 'timeRange' },
   ),
-  checkboxGroup: createCompactFilterField(ProFormCheckbox.Group, 'multiple'),
-  fieldSet: createCompactFilterField(ProFormFieldSet, 'generic'),
-  switch: createCompactFilterField(ProFormSwitch, 'generic'),
+  checkboxGroup: createCompactFilterField(ProFormCheckbox.Group, 'multiple', {
+    valueType: 'checkbox',
+  }),
+  fieldSet: createCompactFilterField(ProFormFieldSet, 'generic', {
+    valueType: 'fieldSet',
+  }),
+  switch: createCompactFilterField(ProFormSwitch, 'generic', {
+    valueType: 'switch',
+  }),
 } as const;

@@ -5,7 +5,7 @@ import {
 } from '@ant-design/icons';
 import { omit } from '@rc-component/util';
 import type { FormInstance, FormProps, InputRef, PopoverProps } from 'antd';
-import { Button, Checkbox, ConfigProvider, Input, Popover } from 'antd';
+import { Button, Checkbox, ConfigProvider, Form, Input, Popover } from 'antd';
 import { clsx } from 'clsx';
 import React, {
   useContext,
@@ -17,52 +17,91 @@ import React, {
 } from 'react';
 import { useIntl } from '@ant-design/pro-components/es/provider/index.js';
 import type { SizeType, TooltipPlacement } from '@ant-design/pro-components/es/utils/antdTypes.js';
+import { useUrlSearchParams } from '@ant-design/pro-components/es/utils/hooks/useUrlSearchParams/index.js';
+import { isDeepEqualReact } from '@ant-design/pro-components/es/utils/isDeepEqualReact/index.js';
 import type { CommonFormProps, ProFormInstance } from '@ant-design/pro-components/es/form/BaseForm/index.js';
 import { BaseForm } from '@ant-design/pro-components/es/form/BaseForm/index.js';
 import type { SubmitterProps } from '@ant-design/pro-components/es/form/BaseForm/Submitter/index.js';
-import type { CompactFilterFieldKind } from './compactFilterFieldComponents';
+import { genUrlSyncParams } from '@ant-design/pro-components/es/form/BaseForm/useUrlSync.js';
 import { compactFilterFieldComponents } from './compactFilterFieldComponents';
 import { useStyle } from './style';
+import type {
+  CompactFilterFormatTexts,
+  FieldMeta,
+  FilterElement,
+} from './utils';
+import {
+  buildNestedValue,
+  collectFields,
+  formatValue,
+  getEditKind,
+  getFieldOptions,
+  getFieldProps,
+  getValueByPath,
+  isEmptyValue,
+} from './utils';
 
 export type BaseCompactFilterProps = {
   className?: string;
   /**
    * @name 默认展示为标签的字段 name 列表
-   * @description 未配置时，`initialValues` 中有值的字段默认展示为标签，其余字段通过框尾添加区动态添加。
+   * @description 仅初始生效：未配置（或为空数组，等同未配置）时，初始值（initialValues / syncToUrl / request 回填）中有值的字段默认展示为标签，其余字段通过框尾添加区动态添加。嵌套 name 字段用点路径，如 `'user.name'`（对应 name={['user','name']}）。
    */
   defaultActiveFields?: string[];
   /**
    * @name 标签溢出时的展示方式
-   * @description `scroll` 单行横向滚动（默认，溢出时右端出现「查看全部」图标）；`collapse` 换行展示。
+   * @description `scroll` 单行横向滚动（溢出时右端出现「查看全部」图标）；`wrap` 换行展示。
    * @default 'scroll'
    */
-  overflow?: 'scroll' | 'collapse';
-  /** @name 框尾添加区的占位文案 */
-  placeholder?: React.ReactNode;
-  /** @name 输入框形态，透传 antd Input 的 variant */
+  overflow?: 'scroll' | 'wrap';
+  /**
+   * @name 框尾添加区的占位文案
+   * @default '点击此处添加筛选条件'（locale 文案）
+   */
+  placeholder?: string;
+  /**
+   * @name 输入框形态，透传 antd Input 的 variant
+   * @description 未配置时跟随 antd Input 默认（outlined / ConfigProvider 全局 variant）。
+   */
   variant?: 'outlined' | 'filled' | 'borderless' | 'underlined';
   /** @name 校验状态，透传 antd Input 的 status */
   status?: 'error' | 'warning';
-  /** @name 忽略 Form.Item rule 规则配置 */
+  /**
+   * @name 忽略 Form.Item rule 规则配置
+   * @description 独立使用默认 false；在 ProTable 中 `search.filterType: 'compact'` 时默认 true（与 LightFilter 一致），显式配置以用户为准。
+   * @default false
+   */
   ignoreRules?: boolean;
   /**
-   * @name 自定义 submitter 搜索按钮的文本
-   * @description 右侧搜索按钮为 antd Input.Search 默认 enterButton（自带搜索 icon，不自定义），此文本仅用于自定义 submitter.render 的按钮。
+   * @name 搜索按钮文案
+   * @description 右侧搜索按钮为 antd Input.Search 默认 enterButton（自带搜索 icon，不自定义），此文案用作该按钮的 aria-label/title，并作为自定义 submitter.render 中提交按钮的文本。
+   * @default '查询'（locale 文案）
    */
   searchText?: string;
-  /** @name 清除按钮的提示文本（antd Input allowClear 形态，点击清除所有条件） */
+  /**
+   * @name 清除/重置文案（双重作用）
+   * @description 用作框内清除按钮（antd Input allowClear 形态，点击清除所有条件）的 aria-label/title；自定义 submitter.render 时同时用作重置按钮文本（重置恢复初始条件，与清除语义不同）。
+   * @default '清除'（locale 文案）；自定义 submitter 重置按钮默认 '重置'
+   */
   resetText?: string;
-  /** @name 单个标签的最大宽度，超宽截断省略，关闭图标保留 */
+  /**
+   * @name 单个标签的最大宽度，超宽截断省略，关闭图标保留
+   * @default 320
+   */
   tagMaxWidth?: number;
-  /** @name 字段面板的弹出位置 */
+  /**
+   * @name 字段面板的弹出位置
+   * @default 'bottomLeft'
+   */
   placement?: TooltipPlacement;
+  /** @name 透传给内部 Popover 的 props，如 classNames */
   popoverProps?: Omit<
     PopoverProps,
     'children' | 'content' | 'trigger' | 'open' | 'onOpenChange' | 'placement'
   >;
   /**
    * @name 自定义标签渲染
-   * @description 返回 false 时使用默认标签。
+   * @description 返回 false 时使用默认标签。disabled/readonly 时 closable 为 false，onClose 不生效。
    */
   tagRender?: (props: {
     name: string;
@@ -78,331 +117,33 @@ export type CompactFilterProps<
   T = Record<string, unknown>,
   U = Record<string, unknown>,
 > = Omit<FormProps<T>, 'onFinish' | 'onReset'> &
-  CommonFormProps<T, U> &
-  BaseCompactFilterProps;
-
-type FilterElement = React.ReactElement<{
-  name?: string | number | (string | number)[];
-  label?: React.ReactNode;
-  title?: React.ReactNode;
-  valueEnum?: unknown;
-  valueType?: string;
-  options?: unknown;
-  fieldProps?: Record<string, unknown>;
-  getFieldProps?: () => Record<string, unknown> | undefined;
-  proFieldProps?: Record<string, unknown>;
-  formItemProps?: Record<string, unknown>;
-  children?: React.ReactNode;
-}>;
-
-type FieldMeta = {
-  /** 字段唯一键，name 路径以 `.` 连接 */
-  key: string;
-  namePath: (string | number)[];
-  label: React.ReactNode;
-  element: FilterElement;
-};
-
-/** 标签的编辑形态：单选列表 / 多选复选 / 文本原地编辑 / 范围与通用控件面板 */
-type EditKind = 'single' | 'multiple' | 'text' | 'range' | 'generic';
-
-type FieldOption = {
-  value: unknown;
-  label: React.ReactNode;
-};
-
-const toNamePath = (
-  name: FilterElement['props']['name'],
-): (string | number)[] => {
-  if (name === undefined || name === null) return [];
-  return Array.isArray(name) ? name : [name];
-};
-
-const getValueByPath = (
-  values: Record<string, unknown> | undefined,
-  namePath: (string | number)[],
-): unknown => {
-  let current: unknown = values;
-  for (const segment of namePath) {
-    if (current === null || typeof current !== 'object') return undefined;
-    current = (current as Record<string, unknown>)[segment as string];
-  }
-  return current;
-};
-
-const buildNestedValue = (
-  namePath: (string | number)[],
-  value: unknown,
-): Record<string, unknown> => {
-  const root: Record<string, unknown> = {};
-  let current = root;
-  namePath.forEach((segment, index) => {
-    if (index === namePath.length - 1) {
-      current[segment as string] = value;
-    } else {
-      const next: Record<string, unknown> = {};
-      current[segment as string] = next;
-      current = next;
-    }
-  });
-  return root;
-};
-
-/** 把单个字段值合并进 values（嵌套路径逐层展开，不覆盖同级字段） */
-const mergeFieldValue = (
-  values: Record<string, unknown>,
-  namePath: (string | number)[],
-  value: unknown,
-  removed: boolean,
-): Record<string, unknown> => {
-  if (namePath.length === 1) {
-    const next = { ...values };
-    if (removed) {
-      delete next[namePath[0] as string];
-    } else {
-      next[namePath[0] as string] = value;
-    }
-    return next;
-  }
-  const [head, ...rest] = namePath;
-  const child = values[head as string];
-  return {
-    ...values,
-    [head as string]: mergeFieldValue(
-      child && typeof child === 'object'
-        ? (child as Record<string, unknown>)
-        : {},
-      rest,
-      value,
-      removed,
-    ),
+  Omit<CommonFormProps<T, U>, 'loading'> &
+  BaseCompactFilterProps & {
+    /**
+     * @name 搜索按钮 loading 状态
+     * @description boolean 或 antd Button 的对象形态 `{ delay }`；同时反映到右侧搜索按钮与 submitter 提交按钮。
+     */
+    loading?: boolean | { delay?: number };
   };
-};
-
-const isEmptyValue = (value: unknown): boolean =>
-  value === undefined ||
-  value === null ||
-  value === '' ||
-  (Array.isArray(value) && value.length === 0);
-
-const isDateLike = (
-  value: unknown,
-): value is { format: (template: string) => string; valueOf: () => number } =>
-  !!value &&
-  typeof value === 'object' &&
-  typeof (value as { format?: unknown }).format === 'function' &&
-  typeof (value as { isValid?: unknown }).isValid === 'function';
-
-const enumText = (valueEnum: unknown, value: unknown): string | undefined => {
-  if (!valueEnum) return undefined;
-  const entry =
-    valueEnum instanceof Map
-      ? valueEnum.get(value as never)
-      : typeof valueEnum === 'object'
-        ? (valueEnum as Record<string, unknown>)[value as string]
-        : undefined;
-  if (entry === undefined || entry === null) return undefined;
-  if (typeof entry === 'object') {
-    const text = (entry as { text?: unknown }).text;
-    return text === undefined ? undefined : String(text);
-  }
-  return String(entry);
-};
-
-const getFieldProps = (
-  element: FilterElement,
-): Record<string, unknown> | undefined => {
-  if (element.props.fieldProps) return element.props.fieldProps;
-  if (element.props.getFieldProps) {
-    try {
-      return element.props.getFieldProps();
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-};
-
-/** 提取字段的静态选项（options / valueEnum），异步 request 选项不在此列 */
-const getFieldOptions = (element: FilterElement): FieldOption[] | undefined => {
-  const rawOptions = element.props.options ?? getFieldProps(element)?.options;
-  if (Array.isArray(rawOptions) && rawOptions.length) {
-    return rawOptions.map((option) => {
-      if (option && typeof option === 'object') {
-        const record = option as Record<string, unknown>;
-        return {
-          value: record.value,
-          label: (record.label ??
-            record.text ??
-            record.value) as React.ReactNode,
-        };
-      }
-      return { value: option, label: String(option) };
-    });
-  }
-  const { valueEnum } = element.props;
-  if (valueEnum instanceof Map) {
-    return [...valueEnum.entries()].map(([value, entry]) => ({
-      value,
-      label: (entry && typeof entry === 'object'
-        ? ((entry as { text?: unknown }).text ?? value)
-        : entry) as React.ReactNode,
-    }));
-  }
-  if (valueEnum && typeof valueEnum === 'object') {
-    const entries = Object.entries(valueEnum as Record<string, unknown>);
-    if (entries.length) {
-      return entries.map(([value, entry]) => ({
-        value,
-        label: (entry && typeof entry === 'object'
-          ? ((entry as { text?: unknown }).text ?? value)
-          : entry) as React.ReactNode,
-      }));
-    }
-  }
-  return undefined;
-};
-
-const optionsText = (
-  element: FilterElement,
-  value: unknown,
-): string | undefined => {
-  const options = getFieldOptions(element);
-  const matched = options?.find((option) => option.value === value);
-  return matched ? String(matched.label) : undefined;
-};
-
-const formatSingleValue = (element: FilterElement, value: unknown): string => {
-  if (isEmptyValue(value)) return '';
-  const fromEnum = enumText(element.props.valueEnum, value);
-  if (fromEnum !== undefined) return fromEnum;
-  const fromOptions = optionsText(element, value);
-  if (fromOptions !== undefined) return fromOptions;
-  if (isDateLike(value)) return value.format('YYYY-MM-DD');
-  if (value instanceof Date) return value.toLocaleDateString();
-  if (typeof value === 'boolean') return value ? '是' : '否';
-  if (typeof value === 'object') {
-    const label = (value as { label?: unknown }).label;
-    if (label !== undefined) return String(label);
-    return '';
-  }
-  return String(value);
-};
-
-/** 标签值文案：多选用 ` | ` 连接，范围用 ` - ` 连接（DevUI CategorySearch 形态） */
-const formatValue = (
-  element: FilterElement,
-  value: unknown,
-  kind: EditKind,
-): string => {
-  if (isEmptyValue(value)) return '';
-  if (Array.isArray(value)) {
-    const parts = value
-      .map((item) => formatSingleValue(element, item))
-      .filter(Boolean);
-    const isRange =
-      kind === 'range' ||
-      (value.length === 2 &&
-        (value.some((item) => isDateLike(item)) ||
-          String(element.props.valueType || '').includes('Range')));
-    return parts.join(isRange ? ' - ' : ' | ');
-  }
-  return formatSingleValue(element, value);
-};
-
-/** 判定字段的编辑形态：字段助手标记优先，其次 valueType / 选项推断 */
-const getEditKind = (field: FieldMeta): EditKind => {
-  const { element } = field;
-  const helperKind = (
-    element.type as { compactFilterKind?: CompactFilterFieldKind }
-  )?.compactFilterKind;
-  const mode = getFieldProps(element)?.mode;
-  const isMultipleMode = mode === 'multiple' || mode === 'tags';
-  const hasOptions = !!getFieldOptions(element);
-
-  if (helperKind === 'select') {
-    if (!hasOptions) return 'generic';
-    return isMultipleMode ? 'multiple' : 'single';
-  }
-  if (helperKind === 'multiple') {
-    return hasOptions ? 'multiple' : 'generic';
-  }
-  if (helperKind) return helperKind;
-
-  const valueType = String(element.props.valueType || '');
-  if (valueType === 'select' || valueType === 'radio') {
-    if (!hasOptions) return 'generic';
-    return isMultipleMode ? 'multiple' : 'single';
-  }
-  if (valueType === 'checkbox') {
-    return hasOptions ? 'multiple' : 'generic';
-  }
-  if (valueType.includes('Range') || valueType === 'digitRange') {
-    return 'range';
-  }
-  if (
-    [
-      'digit',
-      'date',
-      'dateTime',
-      'time',
-      'switch',
-      'slider',
-      'cascader',
-      'treeSelect',
-    ].includes(valueType)
-  ) {
-    return 'generic';
-  }
-  if (hasOptions && valueType !== 'text' && valueType !== 'textarea') {
-    return isMultipleMode ? 'multiple' : 'single';
-  }
-  return 'text';
-};
-
-const collectFields = (items: React.ReactNode[]): FieldMeta[] => {
-  const fields: FieldMeta[] = [];
-  const walk = (nodes: React.ReactNode[]) => {
-    nodes.forEach((node) => {
-      if (!React.isValidElement(node)) return;
-      const element = node as FilterElement;
-      const displayName = (element.type as { displayName?: string })
-        ?.displayName;
-      if (displayName === 'ProForm-Group' || element.type === React.Fragment) {
-        // 字段常被包在 Fragment 里复用（如 const fields = <>...</>），
-        // 必须展开收集，否则字段为空、点击尾部 input 不会出现筛选面板。
-        walk(React.Children.toArray(element.props.children));
-        return;
-      }
-      const namePath = toNamePath(element.props.name);
-      if (!namePath.length) return;
-      fields.push({
-        key: namePath.join('.'),
-        namePath,
-        label: element.props.label ?? element.props.title ?? namePath.join('.'),
-        element,
-      });
-    });
-  };
-  walk(items);
-  return fields;
-};
 
 type PanelState = { mode: 'add' } | { mode: 'edit'; key: string } | null;
 
 const CompactFilterContainer: React.FC<{
   items: React.ReactNode[];
   prefixCls: string;
+  antdPrefixCls: string;
   size?: SizeType;
   variant?: 'outlined' | 'filled' | 'borderless' | 'underlined';
   status?: 'error' | 'warning';
   disabled?: boolean;
-  overflow: 'scroll' | 'collapse';
-  placeholder?: React.ReactNode;
+  readonly?: boolean;
+  overflow: 'scroll' | 'wrap';
+  placeholder?: string;
   defaultActiveFields?: string[];
   initialValues?: Record<string, unknown>;
-  values: Record<string, unknown>;
   form: FormInstance;
+  searchText: string;
+  autoFocusFirstInput?: boolean;
   placement?: TooltipPlacement;
   popoverProps?: BaseCompactFilterProps['popoverProps'];
   tagRender?: BaseCompactFilterProps['tagRender'];
@@ -417,22 +158,25 @@ const CompactFilterContainer: React.FC<{
   resetSignal: number;
   clearSignal: number;
   onSearch: () => void;
-  onClear: () => void;
+  onClear: (fieldNamePaths: (string | number)[][]) => void;
   onFieldChange: (field: FieldMeta, value: unknown, removed: boolean) => void;
 }> = (props) => {
   const {
     items,
     prefixCls,
+    antdPrefixCls,
     size = 'middle',
     variant,
     status,
     disabled,
+    readonly,
     overflow,
     placeholder,
     defaultActiveFields,
     initialValues,
-    values,
     form,
+    searchText,
+    autoFocusFirstInput,
     placement,
     popoverProps,
     tagRender,
@@ -451,6 +195,19 @@ const CompactFilterContainer: React.FC<{
   } = props;
   const intl = useIntl();
   const compactFilterClassName = `${prefixCls}-compact-filter`;
+  // 订阅 form store：外部 setFieldsValue/resetFields、request 异步回填、
+  // syncToUrl 初始参数都以 store 实际值为准同步标签（#6）。
+  const watchedValues = Form.useWatch(
+    (allValues: Record<string, unknown>) => allValues,
+    form,
+  ) as Record<string, unknown> | undefined;
+  const values: Record<string, unknown> = watchedValues ?? initialValues ?? {};
+  const formatTexts: CompactFilterFormatTexts = {
+    switchOpen: intl.getMessage('switch.open', '打开'),
+    switchClose: intl.getMessage('switch.close', '关闭'),
+  };
+  const interactiveDisabled = !!disabled || !!readonly;
+  const panelId = React.useId();
   const { wrapSSR, hashId } = useStyle(compactFilterClassName);
 
   const fields = useMemo(() => collectFields(items), [items]);
@@ -463,15 +220,19 @@ const CompactFilterContainer: React.FC<{
     [fields],
   );
 
-  const computeDefaultActive = (): string[] => {
-    if (defaultActiveFields?.length) {
-      return defaultActiveFields.filter((name) => fieldMap.has(name));
-    }
-    return fields
-      .filter(
-        (field) => !isEmptyValue(getValueByPath(initialValues, field.namePath)),
-      )
+  const computeDefaultActive = (
+    sourceValues?: Record<string, unknown>,
+  ): string[] => {
+    const source = sourceValues ?? { ...initialValues, ...values };
+    const withValues = fields
+      .filter((field) => !isEmptyValue(getValueByPath(source, field.namePath)))
       .map((field) => field.key);
+    if (defaultActiveFields?.length) {
+      const pinned = defaultActiveFields.filter((name) => fieldMap.has(name));
+      // defaultActiveFields 钉住的标签（可为空）+ store 中已有值的字段
+      return [...new Set([...pinned, ...withValues])];
+    }
+    return withValues;
   };
 
   const [activeKeys, setActiveKeys] = useState<string[]>(() =>
@@ -498,6 +259,14 @@ const CompactFilterContainer: React.FC<{
   // 拖拉中强制显示，避免指针移出框体时消失。
   const [scrollThumb, setScrollThumb] = useState({ left: 0, width: 0 });
   const [scrollbarDragging, setScrollbarDragging] = useState(false);
+  const scrollbarCleanupRef = useRef<(() => void) | null>(null);
+  // 卸载时清理拖拽的 window 监听与 body class，避免泄漏
+  useEffect(
+    () => () => {
+      scrollbarCleanupRef.current?.();
+    },
+    [],
+  );
   /** 本次通过添加区新插入、尚未确认取值的空标签，放弃编辑时移除 */
   const pendingNewKeyRef = useRef<string | null>(null);
   /** 范围/通用面板打开时的值快照，取消时回滚 */
@@ -573,8 +342,7 @@ const CompactFilterContainer: React.FC<{
     );
     if (!isThumb) {
       // 点轨道：thumb 中心跳到点击处
-      const ratio =
-        (event.clientX - trackRect.left - thumbWidth / 2) / travel;
+      const ratio = (event.clientX - trackRect.left - thumbWidth / 2) / travel;
       el.scrollLeft = Math.min(Math.max(ratio, 0), 1) * maxScroll;
     }
     const startX = event.clientX;
@@ -586,8 +354,7 @@ const CompactFilterContainer: React.FC<{
     document.body.classList.add(draggingBodyClassName);
     const onMove = (moveEvent: PointerEvent) => {
       el.scrollLeft =
-        startScrollLeft +
-        ((moveEvent.clientX - startX) / travel) * maxScroll;
+        startScrollLeft + ((moveEvent.clientX - startX) / travel) * maxScroll;
     };
     const onUp = () => {
       setScrollbarDragging(false);
@@ -595,7 +362,9 @@ const CompactFilterContainer: React.FC<{
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      scrollbarCleanupRef.current = null;
     };
+    scrollbarCleanupRef.current = onUp;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -615,7 +384,12 @@ const CompactFilterContainer: React.FC<{
   const firstResetSignal = useRef(resetSignal);
   useEffect(() => {
     if (resetSignal === firstResetSignal.current) return;
-    setActiveKeys(computeDefaultActive());
+    // reset 以 store 实际值为准（resetFields 已恢复 initial/request/url 值）
+    setActiveKeys(
+      computeDefaultActive(
+        (form.getFieldsValue(true) || {}) as Record<string, unknown>,
+      ),
+    );
     updatePanel(null);
     setAllOpen(false);
     setInlineEdit(null);
@@ -639,6 +413,86 @@ const CompactFilterContainer: React.FC<{
     pendingNewKeyRef.current = null;
     snapshotRef.current = null;
   }, [clearSignal]);
+
+  // 外部值同步：store 中字段由空变有值时补标签，由有值变空时撤标签
+  // （formRef.setFieldsValue/resetFields、request 回填、syncToUrl）。
+  // 正在编辑/待确认/被 defaultActiveFields 钉住的空标签不撤。
+  const prevValuesRef = useRef<Record<string, unknown> | null>(null);
+  useEffect(() => {
+    const prev = prevValuesRef.current;
+    prevValuesRef.current = values;
+    if (!prev) {
+      // 首帧以 computeDefaultActive 为准；但 store 首帧后才填充
+      // （字段注册/request 首包）时补齐有值字段标签
+      setActiveKeys((keys) => {
+        const missing = fields
+          .filter(
+            (field) =>
+              !keys.includes(field.key) &&
+              !isEmptyValue(getValueByPath(values, field.namePath)),
+          )
+          .map((field) => field.key);
+        return missing.length ? [...keys, ...missing] : keys;
+      });
+      return;
+    }
+    setActiveKeys((keys) => {
+      let next = keys;
+      fields.forEach((field) => {
+        const wasEmpty = isEmptyValue(getValueByPath(prev, field.namePath));
+        const isEmpty = isEmptyValue(getValueByPath(values, field.namePath));
+        if (wasEmpty && !isEmpty && !next.includes(field.key)) {
+          next = [...next, field.key];
+        } else if (
+          !wasEmpty &&
+          isEmpty &&
+          next.includes(field.key) &&
+          !(defaultActiveFields || []).includes(field.key) &&
+          pendingNewKeyRef.current !== field.key &&
+          inlineEditRef.current?.key !== field.key &&
+          !(
+            panelRef.current?.mode === 'edit' &&
+            panelRef.current.key === field.key
+          )
+        ) {
+          next = next.filter((key) => key !== field.key);
+        }
+      });
+      return next;
+    });
+    // fields/defaultActiveFields 变化时以最新清单为准，values 是触发源
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values]);
+
+  // initialValues 后到（异步拿到后才传入）：深比较变化时同步进 store，
+  // 标签由上面的 store 订阅补齐。相同内容重渲染不重复应用，不覆盖用户编辑。
+  const prevInitialValuesRef = useRef(initialValues);
+  useEffect(() => {
+    const prev = prevInitialValuesRef.current;
+    prevInitialValuesRef.current = initialValues;
+    if (!initialValues || isDeepEqualReact(prev, initialValues)) return;
+    form.setFieldsValue(initialValues as Record<string, unknown>);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialValues]);
+
+  // 搜索按钮 aria-label/title 用 searchText（enterButton 为 antd 默认形态）
+  useEffect(() => {
+    const btn = boxRef.current?.querySelector(
+      `.${antdPrefixCls}-input-search-btn`,
+    );
+    if (btn) {
+      btn.setAttribute('aria-label', searchText);
+      btn.setAttribute('title', searchText);
+    }
+  });
+
+  // autoFocusFirstInput 只聚焦尾部添加区，绝不聚焦隐藏挂载字段
+  const autoFocusedRef = useRef(false);
+  useEffect(() => {
+    if (!autoFocusFirstInput || autoFocusedRef.current) return;
+    autoFocusedRef.current = true;
+    tailRef.current?.focus({ preventScroll: true });
+  }, [autoFocusFirstInput]);
 
   // 标签溢出检测：决定「查看全部」图标是否出现（DevUI 仅溢出时展示）
   useEffect(() => {
@@ -689,7 +543,11 @@ const CompactFilterContainer: React.FC<{
     onFieldChange(field, value, false);
   };
 
-  const removeField = (field: FieldMeta) => {
+  const isFieldLocked = (field: FieldMeta) =>
+    interactiveDisabled || field.disabled || field.readonly;
+
+  const removeField = (field: FieldMeta, force = false) => {
+    if (!force && isFieldLocked(field)) return;
     setActiveKeys((keys) => keys.filter((key) => key !== field.key));
     if (inlineEditRef.current?.key === field.key) setInlineEdit(null);
     if (pendingNewKeyRef.current === field.key) {
@@ -712,7 +570,7 @@ const CompactFilterContainer: React.FC<{
       if (field && (kind === 'range' || kind === 'generic')) {
         const snapshot = snapshotRef.current;
         if (pendingNewKeyRef.current === field.key) {
-          removeField(field);
+          removeField(field, true);
         } else if (snapshot && snapshot.key === field.key) {
           form.setFieldsValue(buildNestedValue(field.namePath, snapshot.value));
           onFieldChange(field, snapshot.value, snapshot.value === undefined);
@@ -722,7 +580,7 @@ const CompactFilterContainer: React.FC<{
         pendingNewKeyRef.current === field.key &&
         isEmptyValue(getValueByPath(values, field.namePath))
       ) {
-        removeField(field);
+        removeField(field, true);
       }
     }
     if (reason === 'confirm') {
@@ -734,17 +592,26 @@ const CompactFilterContainer: React.FC<{
   const closePanelRef = useRef(closePanel);
   closePanelRef.current = closePanel;
 
-  // Esc 关闭面板（等同取消）
+  // Esc 关闭面板（等同取消）与查看全部浮层
   useEffect(() => {
-    if (!panel) return;
+    if (!panel && !allOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        closePanelRef.current('cancel');
+        if (panelRef.current) closePanelRef.current('cancel');
+        setAllOpen(false);
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [panel]);
+  }, [panel, allOpen]);
+
+  // 面板打开后切 disabled/readonly：立即关闭面板与查看全部浮层
+  useEffect(() => {
+    if (!interactiveDisabled) return;
+    if (panelRef.current) closePanelRef.current('cancel');
+    setAllOpen(false);
+    setInlineEdit(null);
+  }, [interactiveDisabled]);
 
   // 面板外部点击关闭：Popover 不用 trigger="click" 的 outside dismiss——
   // 面板内嵌套弹层（日期/下拉选择器）渲染在 body 中，会被 rc-trigger
@@ -759,7 +626,7 @@ const CompactFilterContainer: React.FC<{
       if (boxRef.current?.contains(target)) return;
       if (
         target.closest(
-          '.ant-popover, [class*="-picker-dropdown"], [class*="-select-dropdown"], [class*="-cascader-dropdown"], [class*="-tree-select-dropdown"], [class*="-dropdown"]',
+          `.${antdPrefixCls}-popover, [class*="-picker-dropdown"], [class*="-select-dropdown"], [class*="-cascader-dropdown"], [class*="-tree-select-dropdown"], [class*="-dropdown"]`,
         )
       ) {
         return;
@@ -794,7 +661,7 @@ const CompactFilterContainer: React.FC<{
 
   /** 点击标签编辑：文本原地编辑，其余打开选值面板锚定标签下方 */
   const handleTagClick = (field: FieldMeta, el: HTMLElement) => {
-    if (disabled) return;
+    if (isFieldLocked(field)) return;
     setAllOpen(false);
     if (panel?.mode === 'edit' && panel.key === field.key) {
       closePanel('cancel');
@@ -813,6 +680,7 @@ const CompactFilterContainer: React.FC<{
    * 面板原地切换为该字段的选值界面（文本字段直接原地编辑）。
    */
   const addField = (field: FieldMeta) => {
+    if (isFieldLocked(field)) return;
     setActiveKeys((keys) =>
       keys.includes(field.key) ? keys : [...keys, field.key],
     );
@@ -826,6 +694,7 @@ const CompactFilterContainer: React.FC<{
   };
 
   const openAddPanel = () => {
+    if (interactiveDisabled) return;
     // 全部字段都已选择时也打开面板，提示没有更多筛选条件，而不是点击无反应
     if (panel?.mode === 'add') return;
     if (panel) closePanel('cancel');
@@ -857,7 +726,7 @@ const CompactFilterContainer: React.FC<{
       pendingNewKeyRef.current === field.key &&
       isEmptyValue(getValueByPath(values, field.namePath))
     ) {
-      removeField(field);
+      removeField(field, true);
     }
     pendingNewKeyRef.current = null;
   };
@@ -874,12 +743,17 @@ const CompactFilterContainer: React.FC<{
       return;
     }
     const textFields = fields.filter(
-      (field) => kindMap.get(field.key) === 'text',
+      (field) => kindMap.get(field.key) === 'text' && !isFieldLocked(field),
     );
     const target =
       textFields.find((field) => !activeKeys.includes(field.key)) ??
       textFields[0];
-    if (!target) return;
+    if (!target) {
+      // 无可用文本字段：关键字不落为条件，但回车/搜索仍执行查询，不静默无反应
+      closePanel('cancel');
+      onSearch();
+      return;
+    }
     if (!activeKeys.includes(target.key)) {
       setActiveKeys((keys) => [...keys, target.key]);
     }
@@ -898,6 +772,10 @@ const CompactFilterContainer: React.FC<{
    * （onReset 空条件，ProTable 场景据此立即以空条件重新查询）。
    */
   const handleClear = () => {
+    if (interactiveDisabled) return;
+    // 先通知父级按字段清单清 store 残留值/URL 并以空条件 onReset，
+    // 再清本地标签状态（父级 clearSignal 也会同步）。
+    onClear(fields.map((field) => field.namePath));
     updatePanel(null);
     setAllOpen(false);
     setInlineEdit(null);
@@ -911,7 +789,6 @@ const CompactFilterContainer: React.FC<{
     form.setFields(
       fields.map((field) => ({ name: field.namePath, errors: [] })),
     );
-    onClear();
   };
 
   // Input.Search 回车会先触发 onPressEnter 再触发 onSearch，
@@ -919,8 +796,9 @@ const CompactFilterContainer: React.FC<{
   const suppressSearchRef = useRef(false);
 
   const confirmMultiple = (field: FieldMeta) => {
+    if (interactiveDisabled) return;
     if (!checkedValues.length) {
-      removeField(field);
+      removeField(field, true);
       updatePanel(null);
       pendingNewKeyRef.current = null;
       return;
@@ -930,9 +808,10 @@ const CompactFilterContainer: React.FC<{
   };
 
   const confirmEditor = (field: FieldMeta) => {
+    if (interactiveDisabled) return;
     const current = form.getFieldValue(field.namePath);
     if (isEmptyValue(current) && pendingNewKeyRef.current === field.key) {
-      removeField(field);
+      removeField(field, true);
       updatePanel(null);
       pendingNewKeyRef.current = null;
       snapshotRef.current = null;
@@ -951,6 +830,11 @@ const CompactFilterContainer: React.FC<{
         // 面板中直接展示控件本身，而不是 light 模式的标签形态；标签名已在 chip 上，不重复
         label: undefined,
         title: undefined,
+        fieldProps: {
+          ...getFieldProps(field.element),
+          disabled:
+            interactiveDisabled || !!getFieldProps(field.element)?.disabled,
+        },
         proFieldProps: {
           ...field.element.props.proFieldProps,
           light: false,
@@ -971,6 +855,7 @@ const CompactFilterContainer: React.FC<{
     <div className={clsx(`${compactFilterClassName}-panel-footer`, hashId)}>
       <Button
         size="small"
+        disabled={interactiveDisabled}
         onClick={() => closePanel('cancel')}
         data-testid="compact-filter-cancel"
       >
@@ -979,6 +864,7 @@ const CompactFilterContainer: React.FC<{
       <Button
         size="small"
         type="primary"
+        disabled={interactiveDisabled}
         onClick={onConfirm}
         data-testid="compact-filter-confirm"
       >
@@ -992,6 +878,7 @@ const CompactFilterContainer: React.FC<{
     if (panel.mode === 'add') {
       return (
         <div
+          id={panelId}
           className={clsx(`${compactFilterClassName}-menu`, hashId)}
           data-testid="compact-filter-add-panel"
           onClick={(event) => event.stopPropagation()}
@@ -1011,6 +898,7 @@ const CompactFilterContainer: React.FC<{
             <button
               key={field.key}
               type="button"
+              disabled={isFieldLocked(field)}
               className={clsx(`${compactFilterClassName}-menu-item`, hashId)}
               onClick={() => addField(field)}
               data-testid={`compact-filter-add-${field.key}`}
@@ -1030,6 +918,7 @@ const CompactFilterContainer: React.FC<{
     if (kind === 'single') {
       return (
         <div
+          id={panelId}
           className={clsx(`${compactFilterClassName}-menu`, hashId)}
           data-testid="compact-filter-panel"
           onClick={(event) => event.stopPropagation()}
@@ -1040,6 +929,7 @@ const CompactFilterContainer: React.FC<{
               <button
                 key={String(option.value)}
                 type="button"
+                disabled={interactiveDisabled || option.disabled}
                 className={clsx(`${compactFilterClassName}-menu-item`, hashId, {
                   [`${compactFilterClassName}-menu-item-selected`]: selected,
                 })}
@@ -1058,12 +948,19 @@ const CompactFilterContainer: React.FC<{
     }
 
     if (kind === 'multiple') {
+      const enabledOptions = options.filter((option) => !option.disabled);
+      const checkedEnabled = checkedValues.filter((value) =>
+        enabledOptions.some((option) => option.value === value),
+      );
       const allChecked =
-        options.length > 0 && checkedValues.length === options.length;
+        enabledOptions.length > 0 &&
+        checkedEnabled.length === enabledOptions.length;
       const indeterminate =
-        checkedValues.length > 0 && checkedValues.length < options.length;
+        checkedEnabled.length > 0 &&
+        checkedEnabled.length < enabledOptions.length;
       return (
         <div
+          id={panelId}
           className={clsx(`${compactFilterClassName}-panel`, hashId)}
           data-testid="compact-filter-panel"
           onClick={(event) => event.stopPropagation()}
@@ -1072,11 +969,25 @@ const CompactFilterContainer: React.FC<{
             <Checkbox
               checked={allChecked}
               indeterminate={indeterminate}
+              disabled={interactiveDisabled}
               onChange={(event) =>
-                setCheckedValues(
+                setCheckedValues((checked) =>
                   event.target.checked
-                    ? options.map((option) => option.value)
-                    : [],
+                    ? [
+                        ...checked.filter(
+                          (value) =>
+                            !enabledOptions.some(
+                              (option) => option.value === value,
+                            ),
+                        ),
+                        ...enabledOptions.map((option) => option.value),
+                      ]
+                    : checked.filter(
+                        (value) =>
+                          !enabledOptions.some(
+                            (option) => option.value === value,
+                          ),
+                      ),
                 )
               }
               data-testid="compact-filter-select-all"
@@ -1086,6 +997,7 @@ const CompactFilterContainer: React.FC<{
             {options.map((option) => (
               <Checkbox
                 key={String(option.value)}
+                disabled={interactiveDisabled || option.disabled}
                 checked={checkedValues.includes(option.value)}
                 onChange={(event) =>
                   setCheckedValues((checked) =>
@@ -1108,6 +1020,7 @@ const CompactFilterContainer: React.FC<{
     // range / generic：面板内选择器 + 确定/取消
     return (
       <div
+        id={panelId}
         className={clsx(`${compactFilterClassName}-panel`, hashId)}
         data-testid="compact-filter-panel"
         onClick={(event) => event.stopPropagation()}
@@ -1118,7 +1031,7 @@ const CompactFilterContainer: React.FC<{
     );
   };
 
-  const renderChip = (field: FieldMeta) => {
+  const renderChip = (field: FieldMeta, inAllPanel = false) => {
     const kind = kindMap.get(field.key) ?? 'generic';
     // 范围/通用面板编辑中，标签仍展示打开时的快照值，确定后才更新
     const displayValue =
@@ -1127,7 +1040,13 @@ const CompactFilterContainer: React.FC<{
       snapshotRef.current?.key === field.key
         ? snapshotRef.current.value
         : getValueByPath(values, field.namePath);
-    const valueText = formatValue(field.element, displayValue, kind);
+    const valueText = formatValue(
+      field.element,
+      displayValue,
+      kind,
+      formatTexts,
+      field.valueType,
+    );
     const labelText = typeof field.label === 'string' ? field.label : field.key;
 
     if (inlineEdit?.key === field.key) {
@@ -1140,7 +1059,7 @@ const CompactFilterContainer: React.FC<{
             `${compactFilterClassName}-tag-editing`,
             hashId,
           )}
-          data-testid={`compact-filter-tag-${field.key}`}
+          data-testid={`compact-filter-tag-${field.key}${inAllPanel ? '-all' : ''}`}
           onMouseDown={(event) => {
             // 再次点击正在编辑的空文本标签（点标签名等非输入区）时，
             // 不能让输入框失焦触发 commitInlineEdit 把空标签删掉；
@@ -1163,6 +1082,8 @@ const CompactFilterContainer: React.FC<{
           </span>
           <input
             autoFocus
+            type={field.password ? 'password' : 'text'}
+            aria-label={labelText}
             className={clsx(`${compactFilterClassName}-tag-input`, hashId)}
             value={inlineEdit.value}
             placeholder={
@@ -1188,19 +1109,30 @@ const CompactFilterContainer: React.FC<{
       );
     }
 
+    const locked = isFieldLocked(field);
     const custom = tagRender?.({
       name: field.key,
       label: field.label,
       value: displayValue,
       valueText,
-      closable: true,
+      closable: !locked,
       onClose: () => removeField(field),
     });
     if (custom !== undefined && custom !== false) {
       return (
         <span
           key={field.key}
+          role={locked ? undefined : 'button'}
+          tabIndex={locked ? undefined : 0}
+          aria-label={valueText ? `${labelText}: ${valueText}` : labelText}
+          data-testid={`compact-filter-tag-${field.key}${inAllPanel ? '-all' : ''}`}
           onClick={(event) => handleTagClick(field, event.currentTarget)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              handleTagClick(field, event.currentTarget);
+            }
+          }}
         >
           {custom}
         </span>
@@ -1209,11 +1141,20 @@ const CompactFilterContainer: React.FC<{
     return (
       <span
         key={field.key}
+        role={locked ? undefined : 'button'}
+        tabIndex={locked ? undefined : 0}
+        aria-label={valueText ? `${labelText}: ${valueText}` : labelText}
         className={clsx(`${compactFilterClassName}-tag`, hashId)}
         style={{ maxWidth: tagMaxWidth }}
-        data-testid={`compact-filter-tag-${field.key}`}
+        data-testid={`compact-filter-tag-${field.key}${inAllPanel ? '-all' : ''}`}
         title={valueText ? `${labelText}: ${valueText}` : `${labelText}:`}
         onClick={(event) => handleTagClick(field, event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            handleTagClick(field, event.currentTarget);
+          }
+        }}
       >
         <span className={clsx(`${compactFilterClassName}-tag-text`, hashId)}>
           {field.label}: {valueText}
@@ -1222,8 +1163,8 @@ const CompactFilterContainer: React.FC<{
           type="button"
           className={clsx(`${compactFilterClassName}-tag-close`, hashId)}
           aria-label={`${intl.getMessage('form.compactFilter.clear', '清除')} ${labelText}`}
-          data-testid={`compact-filter-tag-close-${field.key}`}
-          disabled={disabled}
+          data-testid={`compact-filter-tag-close-${field.key}${inAllPanel ? '-all' : ''}`}
+          disabled={locked}
           onClick={(event) => {
             event.stopPropagation();
             if (panel?.mode === 'edit' && panel.key === field.key) {
@@ -1260,14 +1201,14 @@ const CompactFilterContainer: React.FC<{
         ref={boxRef}
         onClick={(event) => {
           // 点击框内空白处（非标签/按钮/输入框）聚焦尾部添加区并弹出字段列表
-          if (disabled) return;
+          if (interactiveDisabled) return;
           const target = event.target as HTMLElement;
           // 面板/嵌套弹层虽是 Portal 渲染，React 事件仍会冒泡到这里：
           // 面板内点击（空白、多选行、日期单元格等）绝不能触发打开添加面板，
           // 否则当前选值面板会被 dismiss 掉让用户重新选择条件。
           if (
             target.closest(
-              `button, input, textarea, .${compactFilterClassName}-tag, .ant-popover, [class*="-picker-dropdown"], [class*="-select-dropdown"], [class*="-cascader-dropdown"], [class*="-tree-select-dropdown"], [class*="-dropdown"]`,
+              `button, input, textarea, .${compactFilterClassName}-tag, .${antdPrefixCls}-popover, [class*="-picker-dropdown"], [class*="-select-dropdown"], [class*="-cascader-dropdown"], [class*="-tree-select-dropdown"], [class*="-dropdown"]`,
             )
           ) {
             return;
@@ -1289,34 +1230,34 @@ const CompactFilterContainer: React.FC<{
             ref: tailRef,
             className: clsx(
               `${compactFilterClassName}-search`,
-              `${compactFilterClassName}-search-${overflow}`,
+              `${compactFilterClassName}-search-${overflow === 'wrap' ? 'wrap-mode' : overflow}`,
               hashId,
             ),
             size,
             variant,
             status,
             disabled,
+            readOnly: readonly,
             value: keyword,
             placeholder:
-              typeof placeholder === 'string'
-                ? placeholder
-                : intl.getMessage(
-                    'form.compactFilter.placeholder',
-                    '点击此处添加筛选条件',
-                  ),
+              placeholder ??
+              intl.getMessage(
+                'form.compactFilter.placeholder',
+                '点击此处添加筛选条件',
+              ),
             'aria-label': intl.getMessage('form.compactFilter.add', '添加筛选'),
+            'aria-haspopup': 'listbox' as const,
+            'aria-expanded': panel !== null,
+            'aria-controls': panelId,
             'data-testid': 'compact-filter-add',
             prefix: activeFields.length ? (
               <div
-                className={clsx(
-                  `${compactFilterClassName}-tags-wrap`,
-                  hashId,
-                )}
+                className={clsx(`${compactFilterClassName}-tags-wrap`, hashId)}
               >
                 <div
                   className={clsx(
                     `${compactFilterClassName}-tags`,
-                    `${compactFilterClassName}-tags-${overflow}`,
+                    `${compactFilterClassName}-tags-${overflow === 'wrap' ? 'wrap-mode' : overflow}`,
                     hashId,
                   )}
                   ref={tagsRef}
@@ -1327,7 +1268,7 @@ const CompactFilterContainer: React.FC<{
                     updateScrollThumb();
                   }}
                 >
-                  {activeFields.map(renderChip)}
+                  {activeFields.map((field) => renderChip(field))}
                 </div>
                 {overflow === 'scroll' && tagsOverflow ? (
                   // 自定义 overlay 滚动条：绝对定位贴底，hover 显示可拖拉，
@@ -1360,21 +1301,23 @@ const CompactFilterContainer: React.FC<{
             ) : undefined,
             suffix: (
               <>
-                {showClear && hasConditions && !keyword ? (
+                {showClear &&
+                (hasConditions || keyword) &&
+                (!showSearch || !keyword) ? (
                   // allowClear 图标仅在尾部有输入时由 antd 渲染；尾部为空但已有
                   // 条件时，用同款 clear-icon 形态补一个清除按钮，语义同为清除所有条件。
                   // 无条件时不渲染，清除图标隐藏。
                   <button
                     type="button"
                     className={clsx(
-                      'ant-input-clear-icon',
+                      `${antdPrefixCls}-input-clear-icon`,
                       `${compactFilterClassName}-clear`,
                       hashId,
                     )}
                     title={resetText}
                     aria-label={resetText}
                     data-testid="compact-filter-clear"
-                    disabled={disabled}
+                    disabled={interactiveDisabled}
                     onClick={handleClear}
                   >
                     <CloseCircleFilled />
@@ -1398,7 +1341,7 @@ const CompactFilterContainer: React.FC<{
                         data-testid="compact-filter-all-panel"
                         onClick={(event) => event.stopPropagation()}
                       >
-                        {activeFields.map(renderChip)}
+                        {activeFields.map((field) => renderChip(field, true))}
                       </div>
                     }
                   >
@@ -1416,8 +1359,10 @@ const CompactFilterContainer: React.FC<{
                         'form.compactFilter.expandAll',
                         '查看全部',
                       )}
+                      aria-haspopup="true"
+                      aria-expanded={allOpen}
                       data-testid="compact-filter-view-all"
-                      disabled={disabled}
+                      disabled={interactiveDisabled}
                       onClick={() => setAllOpen((open) => !open)}
                     >
                       <UnorderedListOutlined />
@@ -1429,7 +1374,7 @@ const CompactFilterContainer: React.FC<{
             // 无条件且尾部无输入时不启用 allowClear，清除图标隐藏；
             // 尾部有输入时按 antd 直觉出现，点击清除所有条件。
             allowClear:
-              showClear && (hasConditions || keyword)
+              showSearch && showClear && (hasConditions || keyword)
                 ? {
                     clearIcon: (
                       <CloseCircleFilled
@@ -1444,6 +1389,7 @@ const CompactFilterContainer: React.FC<{
             enterButton: true,
             loading: searchLoading,
             onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+              if (interactiveDisabled) return;
               setKeyword(event.target.value);
               if (event.target.value && panelRef.current?.mode === 'add') {
                 closePanel('dismiss');
@@ -1519,7 +1465,14 @@ const CompactFilterContainer: React.FC<{
         ) : (
           // submitter 隐藏挂载：仅借其 submit/reset 动作驱动右侧搜索按钮/
           // 清除按钮，走 BaseForm 原管线，不渲染带文字的查询/重置按钮。
-          <div style={{ display: 'none' }} aria-hidden>
+          <div
+            style={{ display: 'none' }}
+            aria-hidden
+            ref={(el) => {
+              // inert 使隐藏区内可聚焦元素不可聚焦/不可交互（a11y）
+              if (el) (el as HTMLElement & { inert?: boolean }).inert = true;
+            }}
+          >
             {submitterNode}
           </div>
         )
@@ -1529,7 +1482,14 @@ const CompactFilterContainer: React.FC<{
         否则仅以标签展示的字段（如 initialValues 带入）提交时会丢值，
         transform/convertValue 管线也需要字段实例存在。
       */}
-      <div style={{ display: 'none' }} aria-hidden>
+      <div
+        style={{ display: 'none' }}
+        aria-hidden
+        data-testid="compact-filter-hidden-fields"
+        ref={(el) => {
+          if (el) (el as HTMLElement & { inert?: boolean }).inert = true;
+        }}
+      >
         {fields
           .filter(
             (field) =>
@@ -1561,6 +1521,9 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     variant,
     status,
     disabled,
+    readonly,
+    loading,
+    autoFocusFirstInput = false,
     ignoreRules,
     searchText,
     resetText,
@@ -1577,25 +1540,25 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     formRef: userFormRef,
     preserve = true,
     isKeyPressSubmit = true,
+    syncToUrl,
+    extraUrlParams,
     ...rest
   } = props;
   const intl = useIntl();
   const { getPrefixCls } = useContext(ConfigProvider.ConfigContext);
   const prefixCls = getPrefixCls('pro-form');
+  const antdPrefixCls = getPrefixCls();
 
-  const [values, setValues] = useState<Record<string, unknown>>(() => ({
-    ...(initialValues as Record<string, unknown> | undefined),
-  }));
   const [resetSignal, setResetSignal] = useState(0);
   const [clearSignal, setClearSignal] = useState(0);
-  /** 清除按钮触发的 reset 走清除所有条件语义，区别于 submitter 重置恢复初始 */
-  const clearModeRef = useRef(false);
   const formRef = useRef<ProFormInstance<T>>();
-  const valuesRef = useRef(values);
   const submitterActionsRef = useRef<{
     submit: () => void;
     reset: () => void;
   } | null>(null);
+  /** 最近一次已通知用户的 allValues（transform 后），用于去重 generic 面板确认 */
+  const lastNotifiedAllRef = useRef<unknown>(undefined);
+  const [, setUrlSearch] = useUrlSearchParams({}, { disabled: !syncToUrl });
 
   // deps 必须是 []：formRef.current 是 mutable value，变化不触发 React 更新
   useImperativeHandle(userFormRef, () => formRef.current!, []);
@@ -1603,13 +1566,19 @@ function CompactFilterComponent<T = Record<string, unknown>>(
   const submitterProps: SubmitterProps =
     typeof submitter === 'boolean' || !submitter ? {} : submitter;
   const hasCustomSubmitterRender = typeof submitterProps.render === 'function';
+  const submitterRenderFalse = submitterProps.render === false;
   const showSearch =
-    submitter !== false && submitterProps.submitButtonProps !== false;
+    submitter !== false &&
+    !submitterRenderFalse &&
+    submitterProps.submitButtonProps !== false;
   const showClear =
-    submitter !== false && submitterProps.resetButtonProps !== false;
+    submitter !== false &&
+    !submitterRenderFalse &&
+    submitterProps.resetButtonProps !== false;
   const searchLoading =
-    typeof submitterProps.submitButtonProps === 'object' &&
-    submitterProps.submitButtonProps?.loading === true;
+    !!loading ||
+    (typeof submitterProps.submitButtonProps === 'object' &&
+      !!submitterProps.submitButtonProps?.loading);
 
   const resolvedSearchText =
     searchText ||
@@ -1632,37 +1601,97 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       : undefined) ||
     intl.getMessage('tableForm.reset', '重置');
 
-  const handleResetValues = (resetValues: T) => {
-    if (clearModeRef.current) {
-      // 清除按钮：不恢复初始条件，清空全部值并以空条件通知 onReset。
-      // 仍走 submitter reset 管线，ProTable 的 onReset 会据此立即以空条件
-      // 重新查询，syncToUrl 的 URL 参数也一并清空；resetFields 刚恢复的
-      // 初始值在这里再次清掉。
-      clearModeRef.current = false;
-      const keys = Object.keys({
-        ...(initialValues as Record<string, unknown> | undefined),
-        ...valuesRef.current,
-      });
-      formRef.current?.setFieldsValue(
-        Object.fromEntries(keys.map((key) => [key, undefined])) as Partial<T>,
+  /**
+   * 合成 onValuesChange：标签增删/单选/多选/文本走 setFieldsValue，
+   * antd 不触发 onValuesChange，这里统一按 BaseForm 口径
+   * （transform/dateFormatter 后）合成 (changedValues, allValues) 通知；
+   * generic/range 面板内编辑已由 BaseForm 通知过、确认时值未再变则去重；
+   * 取消回滚时 allValues 与最近通知不同，发出纠正通知。
+   */
+  const emitFieldChange = (field: FieldMeta) => {
+    if (!onValuesChange) return;
+    const form = formRef.current;
+    if (!form?.getFieldsFormatValue) return;
+    const allValues = form.getFieldsFormatValue(true, false);
+    if (isDeepEqualReact(lastNotifiedAllRef.current, allValues)) return;
+    const changedValues = form.getFieldFormatValueObject
+      ? (
+          form.getFieldFormatValueObject as (
+            namePath: (string | number)[],
+            omitNil?: boolean,
+          ) => unknown
+        )(field.namePath, false)
+      : buildNestedValue(
+          field.namePath,
+          form.getFieldValue(field.namePath as never),
+        );
+    lastNotifiedAllRef.current = allValues;
+    onValuesChange(changedValues as Partial<T>, allValues as T);
+  };
+
+  /**
+   * 清除所有条件：按字段清单逐个清值，并清掉 store/initialValues/
+   * 外部 setFieldsValue/transform 改名产生的残留键与 syncToUrl 参数，
+   * 统一以空条件通知 onValuesChange 与 onReset（不走 submitter reset
+   * 管线，避免 resetFields 把初始值恢复并写回 URL）。
+   */
+  const performClear = (fieldNamePaths: (string | number)[][]) => {
+    const form = formRef.current;
+    const storeValues =
+      (form?.getFieldsValue(true) as Record<string, unknown>) || {};
+    const transformedValues =
+      (form?.getFieldsFormatValue?.(true, false) as Record<string, unknown>) ||
+      {};
+    const rootKeys = new Set<string>([
+      ...Object.keys(storeValues),
+      ...Object.keys(
+        (initialValues as Record<string, unknown> | undefined) || {},
+      ),
+      ...fieldNamePaths.map((path) => String(path[0])),
+    ]);
+    const urlKeys = new Set<string>([
+      ...rootKeys,
+      ...Object.keys(transformedValues),
+    ]);
+    if (form) {
+      form.setFieldsValue(
+        Object.fromEntries(
+          [...rootKeys].map((key) => [key, undefined]),
+        ) as Partial<T>,
       );
-      valuesRef.current = {};
-      setValues({});
-      setClearSignal((signal) => signal + 1);
-      onReset?.({} as T);
-      return;
+      fieldNamePaths.forEach((path) => {
+        form.setFieldsValue(buildNestedValue(path, undefined) as Partial<T>);
+      });
     }
-    const initial = {
-      ...(initialValues as Record<string, unknown> | undefined),
-    };
-    valuesRef.current = initial;
-    setValues(initial);
+    if (syncToUrl) {
+      const params: Record<string, unknown> = { ...extraUrlParams };
+      urlKeys.forEach((key) => {
+        if (!(key in (extraUrlParams || {}))) params[key] = undefined;
+      });
+      setUrlSearch(genUrlSyncParams(syncToUrl, params, 'set'));
+    }
+    setClearSignal((signal) => signal + 1);
+    if (onValuesChange) {
+      const changedValues = Object.fromEntries(
+        [...urlKeys].map((key) => [key, undefined]),
+      );
+      lastNotifiedAllRef.current = {};
+      onValuesChange(changedValues as Partial<T>, {} as T);
+    }
+    submitterProps.onReset?.({});
+    onReset?.({} as T);
+  };
+
+  const handleResetValues = (resetValues: T) => {
+    // submitter 重置恢复初始条件，标签以 store 实际值为准（resetSignal）
+    lastNotifiedAllRef.current = undefined;
     setResetSignal((signal) => signal + 1);
     onReset?.(resetValues);
   };
 
   // 默认形态：拦截 submitter 渲染，捕获 submit/reset 动作给框内图标，
-  // 不渲染带文字按钮；用户自定义 render 时保留其框外渲染，图标走兜底动作。
+  // 不渲染带文字按钮；用户自定义 render 时保留其框外渲染，图标走兜底动作；
+  // render:false 时 honor：不渲染 submitter，框内搜索/清除按钮一并隐藏。
   const baseSubmitter =
     submitter === false
       ? false
@@ -1673,23 +1702,30 @@ function CompactFilterComponent<T = Record<string, unknown>>(
             resetText: submitterResetText,
             ...submitterProps.searchConfig,
           },
-          render: hasCustomSubmitterRender
-            ? submitterProps.render
-            : (renderProps: { submit: () => void; reset: () => void }) => {
-                submitterActionsRef.current = {
-                  submit: renderProps.submit,
-                  reset: renderProps.reset,
-                };
-                return false;
-              },
+          render: submitterRenderFalse
+            ? false
+            : hasCustomSubmitterRender
+              ? submitterProps.render
+              : (renderProps: { submit: () => void; reset: () => void }) => {
+                  submitterActionsRef.current = {
+                    submit: renderProps.submit,
+                    reset: renderProps.reset,
+                  };
+                  return false;
+                },
         };
 
   return (
     <BaseForm
       size={size}
       disabled={disabled}
+      readonly={readonly}
+      loading={!!loading}
+      autoFocusFirstInput={false}
+      syncToUrl={syncToUrl}
+      extraUrlParams={extraUrlParams}
       className={className}
-      formComponentType="LightFilter" /* 已发布包 BaseForm 尚无 CompactFilter 类型，LightFilter 同为筛选表单分支 */
+      formComponentType="CompactFilter"
       initialValues={initialValues}
       form={userForm}
       preserve={preserve}
@@ -1698,6 +1734,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       submitter={baseSubmitter}
       formItemProps={{
         colon: false,
+        // @ts-expect-error antd 6 accepts logical alignment before its FormLabelAlign declaration does.
         labelAlign: 'start',
       }}
       fieldProps={{
@@ -1705,14 +1742,38 @@ function CompactFilterComponent<T = Record<string, unknown>>(
           width: undefined,
         },
       }}
-      {...omit({ ...rest } as typeof rest & { labelWidth?: number }, [
-        'labelWidth',
-      ])}
+      {...omit(
+        { ...rest } as typeof rest & Record<string, unknown>,
+        [
+          'labelWidth',
+          'layout',
+          'labelCol',
+          'wrapperCol',
+          'optionRender',
+          'hiddenNum',
+          'collapse',
+          'collapseLabel',
+          'footerRender',
+          'defaultCollapsed',
+          'defaultColsNumber',
+          'defaultFormItemsNumber',
+          'span',
+          'split',
+          'searchGutter',
+          'showHiddenNum',
+          'submitterColSpanProps',
+          'containerStyle',
+          'collapsed',
+          'onCollapse',
+          'collapseRender',
+          'filterType',
+        ] as (keyof typeof rest)[],
+      )}
       onFinish={async (formData: T) => onFinish?.(formData)}
       onReset={handleResetValues}
       onValuesChange={(changedValues, allValues) => {
-        valuesRef.current = allValues as Record<string, unknown>;
-        setValues(allValues as Record<string, unknown>);
+        // generic/range 面板内控件的真实编辑由 BaseForm 转发（已 transform）
+        lastNotifiedAllRef.current = allValues;
         onValuesChange?.(changedValues, allValues);
       }}
       contentRender={(items, renderSubmitter, form) => {
@@ -1742,17 +1803,20 @@ function CompactFilterComponent<T = Record<string, unknown>>(
         return (
           <CompactFilterContainer
             prefixCls={prefixCls}
+            antdPrefixCls={antdPrefixCls}
             items={filterItems || []}
             size={size}
             variant={variant}
             status={status}
             disabled={disabled}
+            readonly={readonly}
             overflow={overflow}
             placeholder={placeholder}
             defaultActiveFields={defaultActiveFields}
             initialValues={initialValues as Record<string, unknown> | undefined}
-            values={values}
             form={form}
+            searchText={resolvedSearchText}
+            autoFocusFirstInput={autoFocusFirstInput}
             placement={placement}
             popoverProps={popoverProps}
             tagRender={tagRender}
@@ -1773,25 +1837,9 @@ function CompactFilterComponent<T = Record<string, unknown>>(
                 submitterProps.onSubmit?.();
               }
             }}
-            onClear={() => {
-              clearModeRef.current = true;
-              if (submitterActionsRef.current) {
-                submitterActionsRef.current.reset();
-              } else {
-                form.resetFields();
-                submitterProps.onReset?.({});
-                handleResetValues({} as T);
-              }
-            }}
-            onFieldChange={(field, value, removed) => {
-              const next = mergeFieldValue(
-                valuesRef.current,
-                field.namePath,
-                value,
-                removed,
-              );
-              valuesRef.current = next;
-              setValues(next);
+            onClear={performClear}
+            onFieldChange={(field) => {
+              emitFieldChange(field);
             }}
           />
         );
