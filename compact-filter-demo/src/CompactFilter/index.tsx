@@ -103,6 +103,11 @@ export type BaseCompactFilterProps = {
    * @name 自定义标签渲染
    * @description 返回 false 时使用默认标签。disabled/readonly 时 closable 为 false，onClose 不生效。
    */
+  /**
+   * @name 清除所有条件时的回调
+   * @description 点击框内清除按钮（清除全部条件，包括初始条件）时触发，先于 onReset({})；与 submitter 重置恢复初始条件是两种语义，ProTable 据此区分清除与重置（清除不走必填校验）。
+   */
+  onClear?: () => void;
   tagRender?: (props: {
     name: string;
     label: React.ReactNode;
@@ -160,6 +165,7 @@ const CompactFilterContainer: React.FC<{
   submitterOutside: boolean;
   resetSignal: number;
   clearSignal: number;
+  externalResetSignal: number;
   onSearch: () => void;
   onClear: (fieldNamePaths: (string | number)[][]) => void;
   onFieldChange: (field: FieldMeta, value: unknown, removed: boolean) => void;
@@ -193,6 +199,7 @@ const CompactFilterContainer: React.FC<{
     submitterOutside,
     resetSignal,
     clearSignal,
+    externalResetSignal,
     onSearch,
     onClear,
     onFieldChange,
@@ -451,6 +458,24 @@ const CompactFilterContainer: React.FC<{
     pendingNewKeyRef.current = null;
     snapshotRef.current = null;
   }, [clearSignal]);
+
+  // 面板打开期间外部 resetFields：快照失效，取消面板不能把重置前
+  // 的快照旧值写回 store；多选勾选同步为重置后的 store 值。
+  const firstExternalResetSignal = useRef(externalResetSignal);
+  useEffect(() => {
+    if (externalResetSignal === firstExternalResetSignal.current) return;
+    snapshotRef.current = null;
+    const currentPanel = panelRef.current;
+    if (currentPanel?.mode === 'edit') {
+      const field = fieldMap.get(currentPanel.key);
+      if (field && kindMap.get(field.key) === 'multiple') {
+        const value = form.getFieldValue(field.namePath);
+        setCheckedValues(Array.isArray(value) ? value : []);
+      }
+    }
+    // 仅在 externalResetSignal 变化时执行，fieldMap/kindMap 取当次渲染值
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalResetSignal]);
 
   // 外部值同步：store 中字段由空变有值时补标签，由有值变空时撤标签
   // （formRef.setFieldsValue/resetFields、request 回填、syncToUrl）。
@@ -1179,6 +1204,9 @@ const CompactFilterContainer: React.FC<{
           data-testid={`compact-filter-tag-${field.key}${inAllPanel ? '-all' : ''}`}
           onClick={(event) => handleTagClick(field, event.currentTarget)}
           onKeyDown={(event) => {
+            // 只响应标签自身按键：内部删除按钮的 Enter/Space 不能被
+            // 拦截，否则键盘无法删除标签（默认激活被 preventDefault）
+            if (event.target !== event.currentTarget) return;
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault();
               handleTagClick(field, event.currentTarget);
@@ -1201,6 +1229,7 @@ const CompactFilterContainer: React.FC<{
         title={valueText ? `${labelText}: ${valueText}` : `${labelText}:`}
         onClick={(event) => handleTagClick(field, event.currentTarget)}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             handleTagClick(field, event.currentTarget);
@@ -1489,8 +1518,14 @@ const CompactFilterContainer: React.FC<{
               }
             },
             onPressEnter: (event: React.KeyboardEvent<HTMLInputElement>) => {
-              // 输入法组合输入期间确认候选的 Enter 不落关键字/不查询
+              // 输入法组合输入期间确认候选的 Enter 不落关键字/不查询。
+              // compositionend 后 isComposing=false、keyCode=229 的 Enter，
+              // antd Input.Search 仍会随后调用 onSearch，必须一并抑制，
+              // 否则确认候选文字会变成提交（isKeyPressSubmit=false 亦然）。
               if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                if (!event.nativeEvent.isComposing) {
+                  suppressSearchRef.current = true;
+                }
                 return;
               }
               // 阻止 BaseForm 的回车提交，手动提交语义由 commitKeyword 决定
@@ -1623,6 +1658,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     onValuesChange,
     onFinish,
     onReset,
+    onClear,
     submitter,
     form: userForm,
     formRef: userFormRef,
@@ -1640,6 +1676,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
 
   const [resetSignal, setResetSignal] = useState(0);
   const [clearSignal, setClearSignal] = useState(0);
+  const [externalResetSignal, setExternalResetSignal] = useState(0);
   const formRef = useRef<ProFormInstance<T>>();
   const submitterActionsRef = useRef<{
     submit: () => void;
@@ -1693,11 +1730,14 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       fieldInitialValuesRef.current.forEach(({ namePath, value }) => {
         if (
           paths &&
-          !paths.some(
-            (path) =>
-              path.length === namePath.length &&
-              path.every((key, index) => key === namePath[index]),
-          )
+          !paths.some((path) => {
+            // 父路径重置（resetFields(['user'])）也要恢复嵌套字段初值；
+            // 路径任一方向为另一方前缀即视为命中
+            const minLength = Math.min(path.length, namePath.length);
+            return path
+              .slice(0, minLength)
+              .every((key, index) => key === namePath[index]);
+          })
         ) {
           return;
         }
@@ -1745,6 +1785,8 @@ function CompactFilterComponent<T = Record<string, unknown>>(
         const wrapper: PatchState['wrapper'] = (nameList) => {
           original(nameList);
           restoreFieldInitialValues(target, nameList);
+          // 通知容器快照失效：面板打开期间外部重置后，取消不能回写旧值
+          setExternalResetSignal((signal) => signal + 1);
         };
         state = { count: 0, original, wrapper };
         target[compactFilterResetPatched] = state;
@@ -1916,6 +1958,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       lastNotifiedAllRef.current = {};
       onValuesChange(changedValues as Partial<T>, {} as T);
     }
+    onClear?.();
     submitterProps.onReset?.({});
     onReset?.({} as T);
   };
@@ -2077,6 +2120,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
             submitterOutside={hasCustomSubmitterRender}
             resetSignal={resetSignal}
             clearSignal={clearSignal}
+            externalResetSignal={externalResetSignal}
             onSearch={() => {
               if (submitterActionsRef.current) {
                 submitterActionsRef.current.submit();
