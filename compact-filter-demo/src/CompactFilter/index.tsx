@@ -165,7 +165,8 @@ const CompactFilterContainer: React.FC<{
   submitterOutside: boolean;
   resetSignal: number;
   clearSignal: number;
-  externalResetSignal: number;
+  /** 外部 resetFields 通知：count 递增触发，paths 为本次重置字段范围（undefined=全部，[]=无） */
+  externalResetSignal: { count: number; paths?: (string | number)[][] };
   onSearch: () => void;
   onClear: (fieldNamePaths: (string | number)[][]) => void;
   onFieldChange: (field: FieldMeta, value: unknown, removed: boolean) => void;
@@ -459,19 +460,36 @@ const CompactFilterContainer: React.FC<{
     snapshotRef.current = null;
   }, [clearSignal]);
 
-  // 面板打开期间外部 resetFields：快照失效，取消面板不能把重置前
-  // 的快照旧值写回 store；多选勾选同步为重置后的 store 值。
-  const firstExternalResetSignal = useRef(externalResetSignal);
+  // 面板打开期间外部 resetFields 命中当前编辑字段：取消基线更新为
+  // 重置后的 store 值——既不能把重置前快照写回，重置后再编辑取消
+  // 也要能回滚到重置值；多选勾选同步为重置后的 store 值。
+  // 未命中（resetFields([]) 或只重置其他字段）不影响编辑状态。
+  const firstExternalResetCount = useRef(externalResetSignal.count);
   useEffect(() => {
-    if (externalResetSignal === firstExternalResetSignal.current) return;
-    snapshotRef.current = null;
+    if (externalResetSignal.count === firstExternalResetCount.current) return;
     const currentPanel = panelRef.current;
-    if (currentPanel?.mode === 'edit') {
-      const field = fieldMap.get(currentPanel.key);
-      if (field && kindMap.get(field.key) === 'multiple') {
-        const value = form.getFieldValue(field.namePath);
-        setCheckedValues(Array.isArray(value) ? value : []);
-      }
+    if (currentPanel?.mode !== 'edit') return;
+    const field = fieldMap.get(currentPanel.key);
+    if (!field) return;
+    const { paths } = externalResetSignal;
+    const hit =
+      paths === undefined ||
+      paths.some((path) => {
+        const minLength = Math.min(path.length, field.namePath.length);
+        return path
+          .slice(0, minLength)
+          .every((key, index) => key === field.namePath[index]);
+      });
+    if (!hit) return;
+    if (snapshotRef.current?.key === field.key) {
+      snapshotRef.current = {
+        key: field.key,
+        value: form.getFieldValue(field.namePath),
+      };
+    }
+    if (kindMap.get(field.key) === 'multiple') {
+      const value = form.getFieldValue(field.namePath);
+      setCheckedValues(Array.isArray(value) ? value : []);
     }
     // 仅在 externalResetSignal 变化时执行，fieldMap/kindMap 取当次渲染值
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1676,7 +1694,10 @@ function CompactFilterComponent<T = Record<string, unknown>>(
 
   const [resetSignal, setResetSignal] = useState(0);
   const [clearSignal, setClearSignal] = useState(0);
-  const [externalResetSignal, setExternalResetSignal] = useState(0);
+  const [externalResetSignal, setExternalResetSignal] = useState<{
+    count: number;
+    paths?: (string | number)[][];
+  }>({ count: 0 });
   const formRef = useRef<ProFormInstance<T>>();
   const submitterActionsRef = useRef<{
     submit: () => void;
@@ -1785,8 +1806,15 @@ function CompactFilterComponent<T = Record<string, unknown>>(
         const wrapper: PatchState['wrapper'] = (nameList) => {
           original(nameList);
           restoreFieldInitialValues(target, nameList);
-          // 通知容器快照失效：面板打开期间外部重置后，取消不能回写旧值
-          setExternalResetSignal((signal) => signal + 1);
+          // 通知容器更新取消基线，并携带本次重置字段范围：
+          // 未传 nameList 为全部，空列表不命中任何编辑字段
+          setExternalResetSignal((signal) => ({
+            count: signal.count + 1,
+            paths:
+              nameList === undefined
+                ? undefined
+                : nameList.map((item) => (Array.isArray(item) ? item : [item])),
+          }));
         };
         state = { count: 0, original, wrapper };
         target[compactFilterResetPatched] = state;
@@ -1958,9 +1986,18 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       lastNotifiedAllRef.current = {};
       onValuesChange(changedValues as Partial<T>, {} as T);
     }
-    onClear?.();
-    submitterProps.onReset?.({});
+    // 清除已清空 store/标签，空条件通知必须发出：用户 onClear/
+    // submitter.onReset 抛错时先完成通知再上抛，否则表格侧清除标记
+    // （clearPendingRef）残留，下一次普通重置会误读 isClear 跳过校验
+    let callbackError: unknown;
+    try {
+      onClear?.();
+      submitterProps.onReset?.({});
+    } catch (error) {
+      callbackError = error;
+    }
     onReset?.({} as T);
+    if (callbackError) throw callbackError;
   };
 
   const handleResetValues = (resetValues: T) => {
@@ -2025,6 +2062,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       submitter={baseSubmitter}
       formItemProps={{
         colon: false,
+        // @ts-expect-error antd 6 accepts logical alignment before its FormLabelAlign declaration does.
         labelAlign: 'start',
       }}
       fieldProps={{
