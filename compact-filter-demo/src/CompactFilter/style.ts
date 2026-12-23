@@ -186,14 +186,19 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
         top: 0,
         height: '100%',
         borderRadius: 2,
-        backgroundColor: token.colorFill,
+        // 第一阶段（hover 框体）：浅色 thumb。
+        // 注意 antd token 深浅顺序 colorFill > colorFillSecondary，
+        // hover thumb 时必须换更深的 token，否则第二阶段反而变淡看不见。
+        backgroundColor: token.colorFillSecondary,
         cursor: 'grab',
+        transition: `background-color ${token.motionDurationMid}`,
+        // 第二阶段（鼠标移到滚动条本身，抓手）：颜色加深、保持可见。
         '&:hover': {
-          backgroundColor: token.colorFillSecondary,
+          backgroundColor: token.colorFill,
         },
         '&:active': {
           cursor: 'grabbing',
-          backgroundColor: token.colorFillSecondary,
+          backgroundColor: token.colorTextQuaternary,
         },
       },
       '&-box-wrap:hover': {
@@ -202,9 +207,21 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
           pointerEvents: 'auto',
         },
       },
+      // 鼠标移到滚动条本身时不依赖框体 hover 判定，自身保持可见且 thumb 加深，
+      // 避免抓手阶段滚动条消失；拖拉中同理保持深色可见。
+      '&-scrollbar:hover': {
+        opacity: 1,
+        pointerEvents: 'auto',
+        [`${token.componentCls}-scrollbar-thumb`]: {
+          backgroundColor: token.colorFill,
+        },
+      },
       '&-scrollbar-dragging': {
         opacity: 1,
         pointerEvents: 'auto',
+        [`${token.componentCls}-scrollbar-thumb`]: {
+          backgroundColor: token.colorTextQuaternary,
+        },
       },
       '&-tags-collapse': {
         flexWrap: 'wrap',

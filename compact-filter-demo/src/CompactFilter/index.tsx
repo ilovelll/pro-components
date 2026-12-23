@@ -1134,6 +1134,22 @@ const CompactFilterContainer: React.FC<{
             hashId,
           )}
           data-testid={`compact-filter-tag-${field.key}`}
+          onMouseDown={(event) => {
+            // 再次点击正在编辑的空文本标签（点标签名等非输入区）时，
+            // 不能让输入框失焦触发 commitInlineEdit 把空标签删掉；
+            // 阻止默认失焦并保持原地编辑、聚焦输入框。
+            if ((event.target as HTMLElement).tagName !== 'INPUT') {
+              event.preventDefault();
+              event.currentTarget
+                .querySelector('input')
+                ?.focus({ preventScroll: true });
+            }
+          }}
+          onClick={(event) => {
+            // antd Input affix wrapper 点击时会聚焦尾部输入框，
+            // 会让原地编辑输入失焦并删掉空标签；标签内点击不冒泡到 wrapper。
+            event.stopPropagation();
+          }}
         >
           <span className={clsx(`${compactFilterClassName}-tag-text`, hashId)}>
             {field.label}:
