@@ -383,6 +383,12 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
         fontSize: token.fontSize,
       },
     },
+    // drag 期间由组件给 body 加此类：指针移出滚动条/框体后，
+    // 全局仍保持 grabbing，避免光标变回默认；pointerup/cancel 后移除。
+    [`body${token.componentCls}-scrollbar-dragging-body, body${token.componentCls}-scrollbar-dragging-body *`]:
+      {
+        cursor: 'grabbing !important',
+      },
   };
 };
 

@@ -579,7 +579,11 @@ const CompactFilterContainer: React.FC<{
     }
     const startX = event.clientX;
     const startScrollLeft = el.scrollLeft;
+    const draggingBodyClassName = `${compactFilterClassName}-scrollbar-dragging-body`;
     setScrollbarDragging(true);
+    // drag 开始后把 grabbing 光标提升到 body：指针移出滚动条/框体时，
+    // 不再依赖 thumb 的 :active/:hover，仍全程保持抓手样式，松开才恢复。
+    document.body.classList.add(draggingBodyClassName);
     const onMove = (moveEvent: PointerEvent) => {
       el.scrollLeft =
         startScrollLeft +
@@ -587,11 +591,14 @@ const CompactFilterContainer: React.FC<{
     };
     const onUp = () => {
       setScrollbarDragging(false);
+      document.body.classList.remove(draggingBodyClassName);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const activeFields = activeKeys
