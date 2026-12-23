@@ -663,6 +663,31 @@ const CompactFilterContainer: React.FC<{
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [panel]);
 
+  // 面板外部点击关闭：Popover 不用 trigger="click" 的 outside dismiss——
+  // 面板内嵌套弹层（日期/下拉选择器）渲染在 body 中，会被 rc-trigger
+  // 当成外部点击误关面板（如 dateRange 选一个日期就关闭）。
+  // 改为自有判定：点击在框体、面板本身或嵌套弹层内都不关闭，
+  // 只有真正点到组件外部才 dismiss。
+  useEffect(() => {
+    if (!panel && !allOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (boxRef.current?.contains(target)) return;
+      if (
+        target.closest(
+          '.ant-popover, [class*="-picker-dropdown"], [class*="-select-dropdown"], [class*="-cascader-dropdown"], [class*="-tree-select-dropdown"], [class*="-dropdown"]',
+        )
+      ) {
+        return;
+      }
+      if (panelRef.current) closePanelRef.current('dismiss');
+      setAllOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [panel, allOpen]);
+
   const startInlineEdit = (field: FieldMeta) => {
     const current = getValueByPath(values, field.namePath);
     setInlineEdit({
@@ -886,6 +911,7 @@ const CompactFilterContainer: React.FC<{
         <div
           className={clsx(`${compactFilterClassName}-menu`, hashId)}
           data-testid="compact-filter-add-panel"
+          onClick={(event) => event.stopPropagation()}
         >
           {inactiveFields.map((field) => (
             <button
@@ -912,6 +938,7 @@ const CompactFilterContainer: React.FC<{
         <div
           className={clsx(`${compactFilterClassName}-menu`, hashId)}
           data-testid="compact-filter-panel"
+          onClick={(event) => event.stopPropagation()}
         >
           {options.map((option) => {
             const selected = option.value === current;
@@ -945,6 +972,7 @@ const CompactFilterContainer: React.FC<{
         <div
           className={clsx(`${compactFilterClassName}-panel`, hashId)}
           data-testid="compact-filter-panel"
+          onClick={(event) => event.stopPropagation()}
         >
           <div className={clsx(`${compactFilterClassName}-check-list`, hashId)}>
             <Checkbox
@@ -988,6 +1016,7 @@ const CompactFilterContainer: React.FC<{
       <div
         className={clsx(`${compactFilterClassName}-panel`, hashId)}
         data-testid="compact-filter-panel"
+        onClick={(event) => event.stopPropagation()}
       >
         {renderEditor(field)}
         {renderPanelFooter(() => confirmEditor(field))}
@@ -1126,9 +1155,12 @@ const CompactFilterContainer: React.FC<{
           // 点击框内空白处（非标签/按钮/输入框）聚焦尾部添加区并弹出字段列表
           if (disabled) return;
           const target = event.target as HTMLElement;
+          // 面板/嵌套弹层虽是 Portal 渲染，React 事件仍会冒泡到这里：
+          // 面板内点击（空白、多选行、日期单元格等）绝不能触发打开添加面板，
+          // 否则当前选值面板会被 dismiss 掉让用户重新选择条件。
           if (
             target.closest(
-              `button, input, textarea, .${compactFilterClassName}-tag`,
+              `button, input, textarea, .${compactFilterClassName}-tag, .ant-popover, [class*="-picker-dropdown"], [class*="-select-dropdown"], [class*="-cascader-dropdown"], [class*="-tree-select-dropdown"], [class*="-dropdown"]`,
             )
           ) {
             return;
@@ -1205,7 +1237,7 @@ const CompactFilterContainer: React.FC<{
                 ) : null}
                 {showViewAll ? (
                   <Popover
-                    trigger="click"
+                    trigger={[]}
                     placement="bottomRight"
                     arrow={false}
                     destroyOnHidden
@@ -1219,6 +1251,7 @@ const CompactFilterContainer: React.FC<{
                           hashId,
                         )}
                         data-testid="compact-filter-all-panel"
+                        onClick={(event) => event.stopPropagation()}
                       >
                         {activeFields.map(renderChip)}
                       </div>
@@ -1240,6 +1273,7 @@ const CompactFilterContainer: React.FC<{
                       )}
                       data-testid="compact-filter-view-all"
                       disabled={disabled}
+                      onClick={() => setAllOpen((open) => !open)}
                     >
                       <UnorderedListOutlined />
                     </button>
@@ -1318,18 +1352,12 @@ const CompactFilterContainer: React.FC<{
           面板在字段列表与选值界面之间原地切换（DevUI 形态）。
         */}
         <Popover
-          trigger="click"
+          trigger={[]}
           placement={placement ?? 'bottomLeft'}
           arrow={false}
           destroyOnHidden
           {...popoverProps}
           open={panel !== null}
-          onOpenChange={(open) => {
-            // 本次点击已切换到新面板（点标签/尾部）时，忽略随后的 outside dismiss
-            if (!open && panelRef.current === panel) {
-              closePanel('dismiss');
-            }
-          }}
           content={renderPanelContent()}
         >
           <span
