@@ -8,9 +8,9 @@ import type { FormInstance, FormProps, InputRef, PopoverProps } from 'antd';
 import { Button, Checkbox, ConfigProvider, Form, Input, Popover } from 'antd';
 import { clsx } from 'clsx';
 import React, {
+  useCallback,
   useContext,
   useEffect,
-  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -151,7 +151,8 @@ const CompactFilterContainer: React.FC<{
   resetText: string;
   showSearch: boolean;
   showClear: boolean;
-  searchLoading: boolean;
+  searchLoading: boolean | { delay?: number };
+  isKeyPressSubmit: boolean;
   /** 用户自定义 submitter.render 的渲染结果（框外保留）；默认形态下为隐藏挂载的 submitter */
   submitterNode?: React.ReactNode;
   submitterOutside: boolean;
@@ -185,6 +186,7 @@ const CompactFilterContainer: React.FC<{
     showSearch,
     showClear,
     searchLoading,
+    isKeyPressSubmit,
     submitterNode,
     submitterOutside,
     resetSignal,
@@ -219,6 +221,28 @@ const CompactFilterContainer: React.FC<{
     () => new Map(fields.map((field) => [field.key, getEditKind(field)])),
     [fields],
   );
+  // 字段首次挂载后剥离 initialValue：编辑面板与隐藏区之间切换会重新挂载
+  // 字段，rc-form 会在 store 为空时再次注入 initialValue，导致清除后
+  // 初始值复活。显式重置的恢复由父级 handleResetValues 补齐。
+  const [initializedFieldKeys, setInitializedFieldKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  useEffect(() => {
+    setInitializedFieldKeys((prev) => {
+      const missing = fields.filter((field) => !prev.has(field.key));
+      if (!missing.length) return prev;
+      const next = new Set(prev);
+      missing.forEach((field) => next.add(field.key));
+      return next;
+    });
+  }, [fields]);
+  const stripInitialValue = (
+    field: FieldMeta,
+    extraProps: Record<string, unknown>,
+  ): Record<string, unknown> =>
+    initializedFieldKeys.has(field.key)
+      ? { ...extraProps, initialValue: undefined }
+      : extraProps;
 
   const computeDefaultActive = (
     sourceValues?: Record<string, unknown>,
@@ -735,11 +759,17 @@ const CompactFilterContainer: React.FC<{
    * 尾部添加区直接打字回车，作为关键字字段的条件；
    * thenSearch 为点击右侧搜索按钮时，先把关键字落为标签再一并查询。
    */
-  const commitKeyword = (rawText?: string, thenSearch = false) => {
+  const commitKeyword = (
+    rawText?: string,
+    thenSearch = false,
+    allowSearch = true,
+  ) => {
     const text = (rawText ?? keyword).trim();
     if (!text) {
       closePanel('cancel');
-      onSearch();
+      // 尾部回车提交尊重 isKeyPressSubmit（submitter={false} 时按文档
+      // 回车仍可提交）；点击搜索按钮（thenSearch）不受此限制。
+      if (allowSearch) onSearch();
       return;
     }
     const textFields = fields.filter(
@@ -751,7 +781,7 @@ const CompactFilterContainer: React.FC<{
     if (!target) {
       // 无可用文本字段：关键字不落为条件，但回车/搜索仍执行查询，不静默无反应
       closePanel('cancel');
-      onSearch();
+      if (allowSearch) onSearch();
       return;
     }
     if (!activeKeys.includes(target.key)) {
@@ -827,6 +857,7 @@ const CompactFilterContainer: React.FC<{
       key={field.key}
     >
       {React.cloneElement(field.element, {
+        ...stripInitialValue(field, {}),
         // 面板中直接展示控件本身，而不是 light 模式的标签形态；标签名已在 chip 上，不重复
         label: undefined,
         title: undefined,
@@ -1195,6 +1226,11 @@ const CompactFilterContainer: React.FC<{
         hashId,
         `${compactFilterClassName}-${size}`,
       )}
+      onKeyDown={(event) => {
+        // 标签/面板内 Enter 只做本地编辑动作，不冒泡到 BaseForm 的
+        // 通用回车提交（手动提交约定）；尾部回车由 onPressEnter 单独处理。
+        if (event.key === 'Enter') event.stopPropagation();
+      }}
     >
       <div
         className={clsx(`${compactFilterClassName}-box-wrap`, hashId)}
@@ -1387,7 +1423,9 @@ const CompactFilterContainer: React.FC<{
             // 搜索按钮用 antd Input.Search 自带 enterButton 形态（含其默认
             // 搜索 icon、primary 样式、loading/disabled 处理），不自定义 icon。
             enterButton: true,
-            loading: searchLoading,
+            // antd 类型声明 loading 为 boolean，运行时透传给 Button，
+            // 对象形态 { delay } 可正常生效，故此处放宽类型。
+            loading: searchLoading as boolean,
             onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
               if (interactiveDisabled) return;
               setKeyword(event.target.value);
@@ -1397,6 +1435,28 @@ const CompactFilterContainer: React.FC<{
             },
             onClick: openAddPanel,
             onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
+              if (event.key === 'ArrowDown') {
+                // 键盘打开添加字段列表并聚焦第一个可选字段（aria-haspopup
+                // 本身不提供交互行为，键盘用户此前无路可走）
+                event.preventDefault();
+                event.stopPropagation();
+                openAddPanel();
+                // Popover 内容异步挂载，短重试直到第一个可选字段出现
+                let attempts = 0;
+                const focusFirstField = () => {
+                  const first = document.querySelector<HTMLButtonElement>(
+                    '[data-testid="compact-filter-add-panel"] button:not([disabled])',
+                  );
+                  if (first) {
+                    first.focus();
+                  } else if (attempts < 10) {
+                    attempts += 1;
+                    window.setTimeout(focusFirstField, 30);
+                  }
+                };
+                requestAnimationFrame(focusFirstField);
+                return;
+              }
               if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1409,7 +1469,7 @@ const CompactFilterContainer: React.FC<{
               event.preventDefault();
               event.stopPropagation();
               suppressSearchRef.current = true;
-              commitKeyword(keyword);
+              commitKeyword(keyword, false, isKeyPressSubmit);
             },
             onSearch: (
               value: string,
@@ -1501,7 +1561,7 @@ const CompactFilterContainer: React.FC<{
           )
           .map((field) => (
             <React.Fragment key={field.key}>
-              {React.cloneElement(field.element)}
+              {React.cloneElement(field.element, stripInitialValue(field, {}))}
             </React.Fragment>
           ))}
       </div>
@@ -1539,6 +1599,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     form: userForm,
     formRef: userFormRef,
     preserve = true,
+    omitNil = true,
     isKeyPressSubmit = true,
     syncToUrl,
     extraUrlParams,
@@ -1560,8 +1621,22 @@ function CompactFilterComponent<T = Record<string, unknown>>(
   const lastNotifiedAllRef = useRef<unknown>(undefined);
   const [, setUrlSearch] = useUrlSearchParams({}, { disabled: !syncToUrl });
 
-  // deps 必须是 []：formRef.current 是 mutable value，变化不触发 React 更新
-  useImperativeHandle(userFormRef, () => formRef.current!, []);
+  // 回调 ref 转发：BaseForm 在异步 request 就绪后会替换内部实例并再次
+  // 调用 ref，外部 formRef 必须随之更新；useImperativeHandle([]) 只捕获
+  // 首次实例，request 未完成时拿到的是占位空对象。
+  const mergedFormRef = useCallback(
+    (instance: ProFormInstance<T> | null) => {
+      formRef.current = instance ?? undefined;
+      if (typeof userFormRef === 'function') {
+        (userFormRef as (value: ProFormInstance<T> | null) => void)(instance);
+      } else if (userFormRef && typeof userFormRef === 'object') {
+        (
+          userFormRef as React.MutableRefObject<ProFormInstance<T> | undefined>
+        ).current = instance ?? undefined;
+      }
+    },
+    [userFormRef],
+  );
 
   const submitterProps: SubmitterProps =
     typeof submitter === 'boolean' || !submitter ? {} : submitter;
@@ -1575,10 +1650,13 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     submitter !== false &&
     !submitterRenderFalse &&
     submitterProps.resetButtonProps !== false;
-  const searchLoading =
-    !!loading ||
-    (typeof submitterProps.submitButtonProps === 'object' &&
-      !!submitterProps.submitButtonProps?.loading);
+  // 保留 loading 对象形态的 delay；submitButtonProps.loading 显式配置优先，
+  // 否则用顶层 loading。BaseForm 的布尔提交锁单独以 !!loading 计算。
+  const searchLoading: boolean | { delay?: number } =
+    typeof submitterProps.submitButtonProps === 'object' &&
+    submitterProps.submitButtonProps?.loading !== undefined
+      ? submitterProps.submitButtonProps.loading
+      : loading || false;
 
   const resolvedSearchText =
     searchText ||
@@ -1612,15 +1690,20 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     if (!onValuesChange) return;
     const form = formRef.current;
     if (!form?.getFieldsFormatValue) return;
-    const allValues = form.getFieldsFormatValue(true, false);
+    // 与 BaseForm 原生 onValuesChange 一致：omitNil 时空值不执行 transform
+    // （transform 可能假设非空，如 v.join(',')，对 undefined 执行会抛错）；
+    // 空键仍保留在通知中，删除动作可被感知。
+    // 预览适配：已发布包格式化 API 无 transformNil 参数，运行时忽略第三参
+    const allValues = (form.getFieldsFormatValue as (...args: unknown[]) => unknown)(true, false, !omitNil) as ReturnType<typeof form.getFieldsFormatValue>;
     if (isDeepEqualReact(lastNotifiedAllRef.current, allValues)) return;
     const changedValues = form.getFieldFormatValueObject
       ? (
           form.getFieldFormatValueObject as (
             namePath: (string | number)[],
             omitNil?: boolean,
+            transformNil?: boolean,
           ) => unknown
-        )(field.namePath, false)
+        )(field.namePath, false, !omitNil)
       : buildNestedValue(
           field.namePath,
           form.getFieldValue(field.namePath as never),
@@ -1639,9 +1722,12 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     const form = formRef.current;
     const storeValues =
       (form?.getFieldsValue(true) as Record<string, unknown>) || {};
+    // 清除前取 transform 后键名仅为清理 URL 残留，空值不执行 transform，
+    // 否则已注册的空 transform 字段会让清除直接抛错、onReset 不执行。
     const transformedValues =
-      (form?.getFieldsFormatValue?.(true, false) as Record<string, unknown>) ||
-      {};
+      ((form?.getFieldsFormatValue as
+        | ((...args: unknown[]) => unknown)
+        | undefined)?.(true, false, false) as Record<string, unknown>) || {};
     const rootKeys = new Set<string>([
       ...Object.keys(storeValues),
       ...Object.keys(
@@ -1683,10 +1769,36 @@ function CompactFilterComponent<T = Record<string, unknown>>(
   };
 
   const handleResetValues = (resetValues: T) => {
-    // submitter 重置恢复初始条件，标签以 store 实际值为准（resetSignal）
+    // submitter 重置恢复初始条件，标签以 store 实际值为准（resetSignal）。
+    // 字段 initialValue 在首次挂载后被剥离（防清除后重挂载复活），
+    // resetFields 因此恢复不到它，这里按字段清单补齐并同步 store。
+    const mergedResetValues = {
+      ...(resetValues as Record<string, unknown>),
+    };
+    collectFields(
+      React.Children.toArray(props.children as React.ReactNode),
+    ).forEach((field) => {
+      const fieldInitialValue = field.element.props.initialValue;
+      if (
+        fieldInitialValue !== undefined &&
+        getValueByPath(mergedResetValues, field.namePath) === undefined &&
+        getValueByPath(
+          (initialValues || {}) as Record<string, unknown>,
+          field.namePath,
+        ) === undefined
+      ) {
+        formRef.current?.setFieldsValue(
+          buildNestedValue(field.namePath, fieldInitialValue) as Partial<T>,
+        );
+        Object.assign(
+          mergedResetValues,
+          buildNestedValue(field.namePath, fieldInitialValue),
+        );
+      }
+    });
     lastNotifiedAllRef.current = undefined;
     setResetSignal((signal) => signal + 1);
-    onReset?.(resetValues);
+    onReset?.(mergedResetValues as T);
   };
 
   // 默认形态：拦截 submitter 渲染，捕获 submit/reset 动作给框内图标，
@@ -1725,16 +1837,17 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       syncToUrl={syncToUrl}
       extraUrlParams={extraUrlParams}
       className={className}
-      formComponentType="CompactFilter"
+      // 预览适配：已发布包 BaseForm 不认识 CompactFilter，用 LightFilter 代替
+      formComponentType="LightFilter"
       initialValues={initialValues}
       form={userForm}
       preserve={preserve}
+      omitNil={omitNil}
       isKeyPressSubmit={isKeyPressSubmit}
-      formRef={formRef}
+      formRef={mergedFormRef as never}
       submitter={baseSubmitter}
       formItemProps={{
         colon: false,
-        // @ts-expect-error antd 6 accepts logical alignment before its FormLabelAlign declaration does.
         labelAlign: 'start',
       }}
       fieldProps={{
@@ -1825,6 +1938,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
             showSearch={showSearch}
             showClear={showClear}
             searchLoading={searchLoading}
+            isKeyPressSubmit={isKeyPressSubmit}
             submitterNode={renderSubmitter}
             submitterOutside={hasCustomSubmitterRender}
             resetSignal={resetSignal}

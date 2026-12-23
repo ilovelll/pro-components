@@ -14,6 +14,8 @@ export type FilterElement = React.ReactElement<{
   valueEnum?: unknown;
   valueType?: string;
   options?: unknown;
+  mode?: string;
+  initialValue?: unknown;
   fieldProps?: Record<string, unknown>;
   getFieldProps?: () => Record<string, unknown> | undefined;
   proFieldProps?: Record<string, unknown>;
@@ -318,7 +320,8 @@ export const getEditKind = (field: FieldMeta): EditKind => {
   const helperKind = (
     element.type as { compactFilterKind?: CompactFilterFieldKind }
   )?.compactFilterKind;
-  const mode = getFieldProps(element)?.mode;
+  // ProFormSelect 支持顶层 mode，优先级与原组件一致：fieldProps.mode > 顶层 mode
+  const mode = getFieldProps(element)?.mode ?? element.props.mode;
   const isMultipleMode = mode === 'multiple' || mode === 'tags';
   const hasOptions = !!getFieldOptions(element);
 
@@ -348,6 +351,10 @@ export const getEditKind = (field: FieldMeta): EditKind => {
       'digit',
       'date',
       'dateTime',
+      'dateWeek',
+      'dateMonth',
+      'dateQuarter',
+      'dateYear',
       'time',
       'switch',
       'slider',
