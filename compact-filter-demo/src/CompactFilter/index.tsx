@@ -193,25 +193,6 @@ const isDateLike = (
   typeof (value as { format?: unknown }).format === 'function' &&
   typeof (value as { isValid?: unknown }).isValid === 'function';
 
-/** 稳定序列化，用于判断条件是否偏离上次提交（dirty） */
-const stableStringify = (value: unknown): string => {
-  if (value === undefined) return '';
-  if (value === null) return 'null';
-  if (isDateLike(value)) return `date:${value.valueOf()}`;
-  if (value instanceof Date) return `date:${value.getTime()}`;
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item)).join(',')}]`;
-  }
-  if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, item]) => item !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, item]) => `${key}:${stableStringify(item)}`);
-    return `{${entries.join(',')}}`;
-  }
-  return `${typeof value}:${String(value)}`;
-};
-
 const enumText = (valueEnum: unknown, value: unknown): string | undefined => {
   if (!valueEnum) return undefined;
   const entry =
@@ -387,10 +368,7 @@ const collectFields = (items: React.ReactNode[]): FieldMeta[] => {
       const element = node as FilterElement;
       const displayName = (element.type as { displayName?: string })
         ?.displayName;
-      if (
-        displayName === 'ProForm-Group' ||
-        element.type === React.Fragment
-      ) {
+      if (displayName === 'ProForm-Group' || element.type === React.Fragment) {
         // 字段常被包在 Fragment 里复用（如 const fields = <>...</>），
         // 必须展开收集，否则字段为空、点击尾部 input 不会出现筛选面板。
         walk(React.Children.toArray(element.props.children));
@@ -424,7 +402,6 @@ const CompactFilterContainer: React.FC<{
   defaultActiveFields?: string[];
   initialValues?: Record<string, unknown>;
   values: Record<string, unknown>;
-  dirty: boolean;
   form: FormInstance;
   placement?: TooltipPlacement;
   popoverProps?: BaseCompactFilterProps['popoverProps'];
@@ -455,7 +432,6 @@ const CompactFilterContainer: React.FC<{
     defaultActiveFields,
     initialValues,
     values,
-    dirty,
     form,
     placement,
     popoverProps,
@@ -529,6 +505,22 @@ const CompactFilterContainer: React.FC<{
   const tagsRef = useRef<HTMLDivElement>(null);
   const tailRef = useRef<InputRef>(null);
   const prevActiveCountRef = useRef(activeKeys.length);
+  /** 标签区当前是否贴在尾部：贴尾时内容变宽/容器变窄都重新滚到尾部，
+   * 保证最后一个标签完整可见；用户手动拖离尾部后不再强行拉回。 */
+  const atTailRef = useRef(true);
+  const scrollTagsToTail = () => {
+    const el = tagsRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  };
+  const scheduleScrollTagsToTail = () => {
+    // 新增标签的文案回填、suffix 图标出现都会在首帧之后改变可滚动宽度，
+    // 只在 effect 当帧滚一次距离不够，最后一个标签会被截断；
+    // 布局稳定后再校正两次，scrollLeft 赋值会被浏览器钳制到最大值。
+    requestAnimationFrame(() => {
+      requestAnimationFrame(scrollTagsToTail);
+    });
+    window.setTimeout(scrollTagsToTail, 80);
+  };
 
   const activeFields = activeKeys
     .map((key) => fieldMap.get(key))
@@ -575,6 +567,7 @@ const CompactFilterContainer: React.FC<{
       const el = tagsRef.current;
       if (!el) return;
       setTagsOverflow(el.scrollWidth > el.clientWidth + 1);
+      if (atTailRef.current) scheduleScrollTagsToTail();
     };
     measure();
     window.addEventListener('resize', measure);
@@ -589,13 +582,18 @@ const CompactFilterContainer: React.FC<{
     };
   }, [activeKeys, values, overflow]);
 
-  // 新增标签后自动滚动到尾部（DevUI toggleScrollToTail）
+  // 自动滚动到尾部（DevUI toggleScrollToTail）：初始渲染、新增标签时强制贴尾；
+  // 标签文案回填变宽、清除/查看全部图标出现使容器变窄时，只要此前贴在尾部
+  // 就重新滚到最大距离，确保最后一个筛选项完整显示。
   useEffect(() => {
-    if (activeKeys.length > prevActiveCountRef.current && tagsRef.current) {
-      tagsRef.current.scrollLeft = tagsRef.current.scrollWidth;
+    if (activeKeys.length > prevActiveCountRef.current) {
+      atTailRef.current = true;
     }
     prevActiveCountRef.current = activeKeys.length;
-  }, [activeKeys]);
+    if (atTailRef.current) scheduleScrollTagsToTail();
+    // scheduleScrollTagsToTail 仅操作 DOM ref，无需列入依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKeys, values, keyword, tagsOverflow]);
 
   const anchorToElement = (el: HTMLElement | null) => {
     const box = boxRef.current;
@@ -748,7 +746,7 @@ const CompactFilterContainer: React.FC<{
   };
 
   const openAddPanel = () => {
-    if (!inactiveFields.length) return;
+    // 全部字段都已选择时也打开面板，提示没有更多筛选条件，而不是点击无反应
     if (panel?.mode === 'add') return;
     if (panel) closePanel('cancel');
     anchorToElement(tailRef.current?.input ?? null);
@@ -918,6 +916,17 @@ const CompactFilterContainer: React.FC<{
           data-testid="compact-filter-add-panel"
           onClick={(event) => event.stopPropagation()}
         >
+          {inactiveFields.length === 0 ? (
+            <div
+              className={clsx(`${compactFilterClassName}-menu-empty`, hashId)}
+              data-testid="compact-filter-no-more"
+            >
+              {intl.getMessage(
+                'form.compactFilter.noMore',
+                '没有更多筛选条件了',
+              )}
+            </div>
+          ) : null}
           {inactiveFields.map((field) => (
             <button
               key={field.key}
@@ -1141,9 +1150,6 @@ const CompactFilterContainer: React.FC<{
     (field) => !isEmptyValue(getValueByPath(values, field.namePath)),
   );
   const showViewAll = overflow === 'scroll' && tagsOverflow && hasConditions;
-  const hasTextField = fields.some(
-    (field) => kindMap.get(field.key) === 'text',
-  );
 
   return wrapSSR(
     <div
@@ -1196,14 +1202,12 @@ const CompactFilterContainer: React.FC<{
             disabled,
             value: keyword,
             placeholder:
-              inactiveFields.length || hasTextField
-                ? typeof placeholder === 'string'
-                  ? placeholder
-                  : intl.getMessage(
-                      'form.compactFilter.placeholder',
-                      '点击此处添加筛选条件',
-                    )
-                : undefined,
+              typeof placeholder === 'string'
+                ? placeholder
+                : intl.getMessage(
+                    'form.compactFilter.placeholder',
+                    '点击此处添加筛选条件',
+                  ),
             'aria-label': intl.getMessage('form.compactFilter.add', '添加筛选'),
             'data-testid': 'compact-filter-add',
             prefix: activeFields.length ? (
@@ -1214,6 +1218,11 @@ const CompactFilterContainer: React.FC<{
                   hashId,
                 )}
                 ref={tagsRef}
+                onScroll={(event) => {
+                  const el = event.currentTarget;
+                  atTailRef.current =
+                    el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
+                }}
               >
                 {activeFields.map(renderChip)}
               </div>
@@ -1371,14 +1380,6 @@ const CompactFilterContainer: React.FC<{
           />
         </Popover>
       </div>
-      {dirty && (
-        <span className={clsx(`${compactFilterClassName}-changed`, hashId)}>
-          {intl.getMessage(
-            'form.compactFilter.changed',
-            '条件已修改，点击查询生效',
-          )}
-        </span>
-      )}
       {submitterNode ? (
         submitterOutside ? (
           <div className={clsx(`${compactFilterClassName}-submitter`, hashId)}>
@@ -1454,9 +1455,6 @@ function CompactFilterComponent<T = Record<string, unknown>>(
   const [values, setValues] = useState<Record<string, unknown>>(() => ({
     ...(initialValues as Record<string, unknown> | undefined),
   }));
-  const [submittedValues, setSubmittedValues] = useState<
-    Record<string, unknown>
-  >(() => ({ ...(initialValues as Record<string, unknown> | undefined) }));
   const [resetSignal, setResetSignal] = useState(0);
   const [clearSignal, setClearSignal] = useState(0);
   /** 清除按钮触发的 reset 走清除所有条件语义，区别于 submitter 重置恢复初始 */
@@ -1470,8 +1468,6 @@ function CompactFilterComponent<T = Record<string, unknown>>(
 
   // deps 必须是 []：formRef.current 是 mutable value，变化不触发 React 更新
   useImperativeHandle(userFormRef, () => formRef.current!, []);
-
-  const dirty = stableStringify(values) !== stableStringify(submittedValues);
 
   const submitterProps: SubmitterProps =
     typeof submitter === 'boolean' || !submitter ? {} : submitter;
@@ -1521,7 +1517,6 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       );
       valuesRef.current = {};
       setValues({});
-      setSubmittedValues({});
       setClearSignal((signal) => signal + 1);
       onReset?.({} as T);
       return;
@@ -1531,7 +1526,6 @@ function CompactFilterComponent<T = Record<string, unknown>>(
     };
     valuesRef.current = initial;
     setValues(initial);
-    setSubmittedValues(initial);
     setResetSignal((signal) => signal + 1);
     onReset?.(resetValues);
   };
@@ -1583,10 +1577,7 @@ function CompactFilterComponent<T = Record<string, unknown>>(
       {...omit({ ...rest } as typeof rest & { labelWidth?: number }, [
         'labelWidth',
       ])}
-      onFinish={async (formData: T) => {
-        setSubmittedValues(valuesRef.current);
-        return onFinish?.(formData);
-      }}
+      onFinish={async (formData: T) => onFinish?.(formData)}
       onReset={handleResetValues}
       onValuesChange={(changedValues, allValues) => {
         valuesRef.current = allValues as Record<string, unknown>;
@@ -1630,7 +1621,6 @@ function CompactFilterComponent<T = Record<string, unknown>>(
             defaultActiveFields={defaultActiveFields}
             initialValues={initialValues as Record<string, unknown> | undefined}
             values={values}
-            dirty={dirty}
             form={form}
             placement={placement}
             popoverProps={popoverProps}

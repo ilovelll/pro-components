@@ -149,9 +149,32 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
       '&-tags-scroll': {
         flexWrap: 'nowrap',
         overflowX: 'auto',
+        // 默认隐藏滚动条（DevUI 形态）；标签溢出时鼠标 hover 到框体，
+        // 下方出现细横向滚动条，用户可拖拉查看被裁掉的条件。
+        // 未溢出时 overflow 不触发，滚动条不会出现。
         scrollbarWidth: 'none',
         '&::-webkit-scrollbar': {
           display: 'none',
+          height: 6,
+        },
+        '&::-webkit-scrollbar-track': {
+          background: 'transparent',
+        },
+        '&::-webkit-scrollbar-thumb': {
+          borderRadius: 3,
+          backgroundColor: token.colorFill,
+          '&:hover': {
+            backgroundColor: token.colorFillSecondary,
+          },
+        },
+      },
+      '&-box-wrap:hover': {
+        [`${token.componentCls}-tags-scroll`]: {
+          scrollbarWidth: 'thin',
+          scrollbarColor: `${token.colorFill} transparent`,
+          '&::-webkit-scrollbar': {
+            display: 'block',
+          },
         },
       },
       '&-tags-collapse': {
@@ -216,12 +239,6 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
         color: token.colorText,
         fontSize: token.fontSizeSM,
       },
-      '&-changed': {
-        flexShrink: 0,
-        color: token.colorWarningText,
-        fontSize: token.fontSizeSM,
-        whiteSpace: 'nowrap',
-      },
       '&-submitter': {
         flexShrink: 0,
         display: 'flex',
@@ -256,6 +273,14 @@ const genCompactFilterStyle: GenerateStyle<CompactFilterToken> = (token) => {
         '&:hover': {
           backgroundColor: token.colorFillTertiary,
         },
+      },
+      '&-menu-empty': {
+        paddingBlock: 5,
+        paddingInline: token.paddingSM,
+        color: token.colorTextTertiary,
+        fontSize: token.fontSize,
+        lineHeight: token.lineHeight,
+        whiteSpace: 'nowrap',
       },
       '&-menu-item-selected': {
         color: token.colorPrimary,
