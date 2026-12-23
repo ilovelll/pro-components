@@ -387,7 +387,12 @@ const collectFields = (items: React.ReactNode[]): FieldMeta[] => {
       const element = node as FilterElement;
       const displayName = (element.type as { displayName?: string })
         ?.displayName;
-      if (displayName === 'ProForm-Group') {
+      if (
+        displayName === 'ProForm-Group' ||
+        element.type === React.Fragment
+      ) {
+        // 字段常被包在 Fragment 里复用（如 const fields = <>...</>），
+        // 必须展开收集，否则字段为空、点击尾部 input 不会出现筛选面板。
         walk(React.Children.toArray(element.props.children));
         return;
       }
@@ -1589,16 +1594,29 @@ function CompactFilterComponent<T = Record<string, unknown>>(
         onValuesChange?.(changedValues, allValues);
       }}
       contentRender={(items, renderSubmitter, form) => {
-        const filterItems = items?.map((item) => {
-          if (!ignoreRules || !React.isValidElement(item)) return item;
-          const element = item as FilterElement;
+        const applyIgnoreRules = (node: React.ReactNode): React.ReactNode => {
+          if (!ignoreRules || !React.isValidElement(node)) return node;
+          const element = node as FilterElement;
+          if (
+            element.type === React.Fragment ||
+            (element.type as { displayName?: string })?.displayName ===
+              'ProForm-Group'
+          ) {
+            return React.cloneElement(element, {
+              children: React.Children.map(
+                element.props.children,
+                applyIgnoreRules,
+              ),
+            } as Partial<FilterElement['props']>);
+          }
           return React.cloneElement(element, {
             formItemProps: {
               ...element.props.formItemProps,
               rules: [],
             },
           });
-        });
+        };
+        const filterItems = items?.map(applyIgnoreRules);
         return (
           <CompactFilterContainer
             prefixCls={prefixCls}
