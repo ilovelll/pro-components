@@ -250,11 +250,9 @@ const CompactFilterContainer: React.FC<{
           // 必须一并剥离（且不能被后续 formItemProps 合并覆盖回来）
           formItemProps: {
             ...(field.element.props.formItemProps as
-              | Record<string, unknown>
-              | undefined),
+              Record<string, unknown> | undefined),
             ...((extraProps.formItemProps as
-              | Record<string, unknown>
-              | undefined) || {}),
+              Record<string, unknown> | undefined) || {}),
             initialValue: undefined,
           },
         }
@@ -1142,6 +1140,11 @@ const CompactFilterContainer: React.FC<{
             }
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
+                // 输入法组合输入期间确认候选的 Enter 不提交标签
+                // （isComposing，部分浏览器以 keyCode 229 表示）
+                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                  return;
+                }
                 event.preventDefault();
                 event.stopPropagation();
                 commitInlineEdit();
@@ -1486,6 +1489,10 @@ const CompactFilterContainer: React.FC<{
               }
             },
             onPressEnter: (event: React.KeyboardEvent<HTMLInputElement>) => {
+              // 输入法组合输入期间确认候选的 Enter 不落关键字/不查询
+              if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                return;
+              }
               // 阻止 BaseForm 的回车提交，手动提交语义由 commitKeyword 决定
               event.preventDefault();
               event.stopPropagation();
@@ -1654,25 +1661,38 @@ function CompactFilterComponent<T = Record<string, unknown>>(
   )
     .map((field) => ({
       namePath: field.namePath,
+      // formItemProps 只要声明了 initialValue 属性就以它为准（显式
+      // null/undefined 也覆盖顶层，与字段壳层合并顺序一致），不能用
+      // ?? 按值是否 nullish 选择来源
       value:
-        field.element.props.formItemProps?.initialValue ??
-        field.element.props.initialValue,
+        field.element.props.formItemProps &&
+        'initialValue' in field.element.props.formItemProps
+          ? field.element.props.formItemProps.initialValue
+          : field.element.props.initialValue,
     }))
     .filter((item) => item.value !== undefined);
-  const initialValuesRef = useRef(initialValues);
-  initialValuesRef.current = initialValues;
   const restoreFieldInitialValues = useCallback(
     (
-      instance: { setFieldsValue: (values: never) => void },
+      instance: {
+        setFieldsValue: (values: never) => void;
+        getFieldsValue: (nameList: true) => Record<string, unknown>;
+        setFields?: (fields: never) => void;
+      },
       nameList?: ((string | number) | (string | number)[])[],
     ) => {
-      // resetFields 的 nameList 元素是 NamePath（单个 key 或路径数组）
-      const paths = nameList?.map((item) =>
-        Array.isArray(item) ? item : [item],
-      );
+      // resetFields 的 nameList 元素是 NamePath（单个 key 或路径数组）。
+      // 区分未传（恢复全部）与空列表（不恢复任何字段，与原生一致）
+      const paths =
+        nameList === undefined
+          ? undefined
+          : nameList.map((item) => (Array.isArray(item) ? item : [item]));
+      // 以 resetFields 恢复后的 store 为准：表单级 initialValues、
+      // request/URL 回填的初值都已恢复进 store，不覆盖
+      const storeValues = instance.getFieldsValue(true);
+      const restored: (string | number)[][] = [];
       fieldInitialValuesRef.current.forEach(({ namePath, value }) => {
         if (
-          paths?.length &&
+          paths &&
           !paths.some(
             (path) =>
               path.length === namePath.length &&
@@ -1681,22 +1701,25 @@ function CompactFilterComponent<T = Record<string, unknown>>(
         ) {
           return;
         }
-        // 表单级 initialValues 已由 resetFields 恢复，不覆盖
-        if (
-          getValueByPath(
-            (initialValuesRef.current || {}) as Record<string, unknown>,
-            namePath,
-          ) !== undefined
-        ) {
+        if (getValueByPath(storeValues, namePath) !== undefined) {
           return;
         }
         instance.setFieldsValue(buildNestedValue(namePath, value) as never);
+        restored.push(namePath);
       });
+      // setFieldsValue 写回会把字段标为 touched，恢复原生 reset 的
+      // untouched 状态（只恢复本次补齐的字段）
+      if (restored.length) {
+        instance.setFields?.(
+          restored.map((name) => ({ name, touched: false })) as never,
+        );
+      }
     },
     [],
   );
-  // 给实例的 resetFields 包一层恢复字段 initialValue（每实例只包一次）。
-  // 外部 form 实例（form prop）与 formRef 实例都覆盖。
+  // 给实例的 resetFields 包一层恢复字段 initialValue。外部 form 实例
+  // （form prop）与 formRef 实例都覆盖；同一实例被多处引用时计数，
+  // 全部撤销后恢复原方法，避免卸载后旧闭包继续作用于复用的实例。
   const patchResetFields = useCallback(
     (instance: unknown) => {
       const target = instance as
@@ -1705,31 +1728,57 @@ function CompactFilterComponent<T = Record<string, unknown>>(
               nameList?: ((string | number) | (string | number)[])[],
             ) => void;
             setFieldsValue: (values: never) => void;
+            getFieldsValue: (nameList: true) => Record<string, unknown>;
+            setFields?: (fields: never) => void;
           })
         | null
         | undefined;
-      if (!target?.resetFields || target[compactFilterResetPatched]) return;
-      const originalResetFields = target.resetFields.bind(target);
-      target[compactFilterResetPatched] = true;
-      target.resetFields = (
-        nameList?: ((string | number) | (string | number)[])[],
-      ) => {
-        originalResetFields(nameList);
-        restoreFieldInitialValues(target, nameList);
+      if (!target?.resetFields) return undefined;
+      type PatchState = {
+        count: number;
+        original: NonNullable<typeof target.resetFields>;
+        wrapper: NonNullable<typeof target.resetFields>;
+      };
+      let state = target[compactFilterResetPatched] as PatchState | undefined;
+      if (!state) {
+        const original = target.resetFields.bind(target);
+        const wrapper: PatchState['wrapper'] = (nameList) => {
+          original(nameList);
+          restoreFieldInitialValues(target, nameList);
+        };
+        state = { count: 0, original, wrapper };
+        target[compactFilterResetPatched] = state;
+        target.resetFields = wrapper;
+      }
+      state.count += 1;
+      const ownedState = state;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        ownedState.count -= 1;
+        if (ownedState.count > 0) return;
+        // 仅当 resetFields 仍是本包装时才恢复，避免覆盖他人包装
+        if (target.resetFields === ownedState.wrapper) {
+          target.resetFields = ownedState.original;
+        }
+        if (target[compactFilterResetPatched] === ownedState) {
+          delete target[compactFilterResetPatched];
+        }
       };
     },
     [restoreFieldInitialValues],
   );
-  useEffect(() => {
-    patchResetFields(userForm);
-  }, [userForm, patchResetFields]);
+  useEffect(() => patchResetFields(userForm), [userForm, patchResetFields]);
 
   // 回调 ref 转发：BaseForm 替换内部实例时会再次调用 ref，外部 formRef
   // 必须随之更新；useImperativeHandle([]) 只捕获首次实例，写法脆弱。
+  const unpatchFormRefRef = useRef<(() => void) | undefined>(undefined);
   const mergedFormRef = useCallback(
     (instance: ProFormInstance<T> | null) => {
       formRef.current = instance ?? undefined;
-      patchResetFields(instance);
+      unpatchFormRefRef.current?.();
+      unpatchFormRefRef.current = patchResetFields(instance);
       if (typeof userFormRef === 'function') {
         (userFormRef as (value: ProFormInstance<T> | null) => void)(instance);
       } else if (userFormRef && typeof userFormRef === 'object') {
