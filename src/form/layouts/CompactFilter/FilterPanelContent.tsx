@@ -5,11 +5,7 @@ import { clsx } from 'clsx';
 import React, { useContext, useMemo } from 'react';
 import type { IntlType } from '../../../provider';
 import type { RejectedEmptySides } from './builtinRange';
-import {
-  BuiltinRangeFields,
-  hasRangeShowTime,
-  isBuiltinRangeType,
-} from './builtinRange';
+import { BuiltinRangeFields, isBuiltinRangeType } from './builtinRange';
 import type { EditKind, FieldMeta } from './utils';
 import { getFieldOptions, getFieldProps, getValueByPath } from './utils';
 
@@ -48,7 +44,8 @@ export type FilterPanelContentProps = {
   onClosePanel: (reason: 'confirm' | 'cancel' | 'dismiss') => void;
   onConfirmMultiple: (field: FieldMeta) => void;
   onCommitTextEdit: (field: FieldMeta) => void;
-  onConfirmRange: (field: FieldMeta) => void;
+  /** 返回 false 表示确认被拒绝，编辑器保持打开 */
+  onConfirmRange: (field: FieldMeta) => boolean | void;
   /** 最近一次确认被拒绝的范围端点，用于标红与提示 */
   rejectedEmptySides?: RejectedEmptySides | null;
   onConfirmEditor: (field: FieldMeta) => void;
@@ -455,42 +452,55 @@ export const FilterPanelContent: React.FC<FilterPanelContentProps> = ({
 
   if (kind === 'range' && isBuiltinRangeType(field.valueType)) {
     const rangeType = field.valueType;
-    const isDateTimeRange = hasRangeShowTime(
-      rangeType,
-      getFieldProps(field.element),
+    const rangeFields = (
+      <ConfigProvider.ConfigContext.Provider value={innerConfigContext}>
+        <BuiltinRangeFields
+          key={`${field.key}-${rangeEditSession}`}
+          field={field}
+          rangeType={rangeType}
+          rangeDraft={rangeDraft}
+          rangeDraftRef={rangeDraftRef}
+          updateRangeDraft={updateRangeDraft}
+          onConfirm={() => onConfirmRange(field)}
+          onCancel={() => onClosePanel('cancel')}
+          rejectedEmptySides={rejectedEmptySides}
+          rangeEditSession={rangeEditSession}
+          interactiveDisabled={interactiveDisabled}
+          compactFilterClassName={compactFilterClassName}
+          hashId={hashId}
+          intl={intl}
+          antdLocale={antdLocale}
+        />
+      </ConfigProvider.ConfigContext.Provider>
     );
+    if (rangeType !== 'digitRange') {
+      // 单层弹层版：日期/时间类不渲染 CompactFilter 面板壳（无标题行、
+      // 无页脚），只留不可见锚点，RangePicker 自己的弹层是唯一可见层
+      return (
+        <div
+          id={panelId}
+          className={clsx(
+            `${compactFilterClassName}-range-anchor-wrap`,
+            hashId,
+          )}
+          data-testid="compact-filter-panel"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div data-testid="compact-filter-range-fields">{rangeFields}</div>
+        </div>
+      );
+    }
     return (
       <div
         id={panelId}
-        className={clsx(
-          `${compactFilterClassName}-panel`,
-          isDateTimeRange && `${compactFilterClassName}-panel-range-datetime`,
-          hashId,
-        )}
+        className={clsx(`${compactFilterClassName}-panel`, hashId)}
         data-testid="compact-filter-panel"
         onClick={(event) => event.stopPropagation()}
       >
         <div className={clsx(`${compactFilterClassName}-panel-header`, hashId)}>
           {field.label}
         </div>
-        <ConfigProvider.ConfigContext.Provider value={innerConfigContext}>
-          <BuiltinRangeFields
-            key={`${field.key}-${rangeEditSession}`}
-            field={field}
-            rangeType={rangeType}
-            rangeDraft={rangeDraft}
-            rangeDraftRef={rangeDraftRef}
-            updateRangeDraft={updateRangeDraft}
-            onConfirm={() => onConfirmRange(field)}
-            rejectedEmptySides={rejectedEmptySides}
-            rangeEditSession={rangeEditSession}
-            interactiveDisabled={interactiveDisabled}
-            compactFilterClassName={compactFilterClassName}
-            hashId={hashId}
-            intl={intl}
-            antdLocale={antdLocale}
-          />
-        </ConfigProvider.ConfigContext.Provider>
+        {rangeFields}
         {renderPanelFooter(() => onConfirmRange(field))}
       </div>
     );

@@ -1265,8 +1265,10 @@ const CompactFilterContainer: React.FC<{
     closePanel('confirm');
   };
 
-  const confirmRange = (field: FieldMeta) => {
-    if (interactiveDisabled) return;
+  // 返回 false 表示确认被拒绝（校验未过），编辑器保持打开；
+  // 单层弹层版靠它决定 RangePicker 弹层是否收起
+  const confirmRange = (field: FieldMeta): boolean => {
+    if (interactiveDisabled) return false;
     if (
       isLockedRangeDraftReversed(
         field,
@@ -1275,7 +1277,7 @@ const CompactFilterContainer: React.FC<{
         antdLocale?.DatePicker?.lang?.locale,
       )
     ) {
-      return;
+      return false;
     }
     // 与 RangePicker 的 allowEmpty 校验一致：非空范围里被显式禁止为空的端点
     // 必须已填写，否则不提交、面板保持打开并标出缺失的端点。
@@ -1290,7 +1292,7 @@ const CompactFilterContainer: React.FC<{
         sides: forbiddenEmpty,
         draftKeys: getRejectedDraftKeys(rangeDraftRef.current),
       });
-      return;
+      return false;
     }
     setRejectedEmptySides(null);
     const rawNextPair = normalizeRangeOnConfirm(
@@ -1322,7 +1324,7 @@ const CompactFilterContainer: React.FC<{
       isSameRangeValue(nextValue, form.getFieldValue(field.namePath))
     ) {
       closePanel('confirm');
-      return;
+      return true;
     }
     const isDateLikeItem = (item: unknown): boolean =>
       item !== null &&
@@ -1360,18 +1362,19 @@ const CompactFilterContainer: React.FC<{
         notifyRangeFieldOnOk(field, rangeOnChangeValue);
         updatePanel(null);
         pendingNewKeyRef.current = null;
-        return;
+        return true;
       }
       writeValue(field, nextValue);
       notifyRangeFieldOnChange(field, rangeOnChangeValue);
       notifyRangeFieldOnOk(field, rangeOnChangeValue);
       closePanel('confirm');
-      return;
+      return true;
     }
     writeValue(field, nextValue);
     notifyRangeFieldOnChange(field, rangeOnChangeValue);
     notifyRangeFieldOnOk(field, rangeOnChangeValue);
     closePanel('confirm');
+    return true;
   };
 
   const confirmEditor = (field: FieldMeta) => {
@@ -1554,29 +1557,64 @@ const CompactFilterContainer: React.FC<{
   const isMenuPanel =
     panel?.mode === 'add' ||
     (panel?.mode === 'edit' && editingKind === 'single');
+  // 单层弹层版：日期/时间 range 只借 Popover 定位不可见锚点，
+  // RangePicker 自己的弹层是唯一可见层，Popover 壳必须完全透明
+  const isNativeRangePanel =
+    panel?.mode === 'edit' &&
+    editingKind === 'range' &&
+    !!editingField &&
+    isBuiltinRangeType(editingField.valueType) &&
+    editingField.valueType !== 'digitRange';
   const userPopoverStyles = popoverProps?.styles;
   // 菜单态（添加列表 / 单选列表）直接将 Popover container 内边距归零，
   // 由 &-menu 自身统一使用 paddingXXS（对齐 antd Select 下拉，兼容 wireframe 主题）。
-  const panelPopoverStyles: PopoverProps['styles'] = !isMenuPanel
-    ? userPopoverStyles
-    : typeof userPopoverStyles === 'function'
+  const panelPopoverStyles: PopoverProps['styles'] = isNativeRangePanel
+    ? typeof userPopoverStyles === 'function'
       ? (info) => {
           const resolved = userPopoverStyles(info);
           return {
             ...resolved,
             container: {
-              padding: 0,
               ...resolved?.container,
+              padding: 0,
+              backgroundColor: 'transparent',
+              boxShadow: 'none',
+              minWidth: 0,
+              pointerEvents: 'none',
             },
           };
         }
       : {
           ...userPopoverStyles,
           container: {
-            padding: 0,
             ...userPopoverStyles?.container,
+            padding: 0,
+            backgroundColor: 'transparent',
+            boxShadow: 'none',
+            minWidth: 0,
+            pointerEvents: 'none',
           },
-        };
+        }
+    : !isMenuPanel
+      ? userPopoverStyles
+      : typeof userPopoverStyles === 'function'
+        ? (info) => {
+            const resolved = userPopoverStyles(info);
+            return {
+              ...resolved,
+              container: {
+                padding: 0,
+                ...resolved?.container,
+              },
+            };
+          }
+        : {
+            ...userPopoverStyles,
+            container: {
+              padding: 0,
+              ...userPopoverStyles?.container,
+            },
+          };
 
   return (
     <div

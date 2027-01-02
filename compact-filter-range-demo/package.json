@@ -1,0 +1,14 @@
+{
+  "name": "compact-filter-range-demo",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build" },
+  "dependencies": {
+    "@ant-design/pro-components": "file:..",
+    "antd": "^6.6.7",
+    "dayjs": "^1.11.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": { "vite": "^8.0.0" }
+}

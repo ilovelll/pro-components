@@ -800,7 +800,10 @@ export type BuiltinRangeFieldsProps = {
   rangeDraft: [unknown, unknown];
   rangeDraftRef: React.MutableRefObject<[unknown, unknown]>;
   updateRangeDraft: (next: [unknown, unknown]) => void;
-  onConfirm: () => void;
+  /** 返回 false 表示确认被拒绝（校验未过），编辑器保持打开 */
+  onConfirm: () => boolean | void;
+  /** 单层弹层版：RangePicker 自行关闭（点外部 / Esc）时取消编辑 */
+  onCancel?: () => void;
   interactiveDisabled: boolean;
   compactFilterClassName: string;
   hashId: string;
@@ -819,6 +822,7 @@ export const BuiltinRangeFields: React.FC<BuiltinRangeFieldsProps> = ({
   rangeDraftRef,
   updateRangeDraft,
   onConfirm,
+  onCancel,
   interactiveDisabled,
   compactFilterClassName,
   hashId,
@@ -861,6 +865,16 @@ export const BuiltinRangeFields: React.FC<BuiltinRangeFieldsProps> = ({
   // disabledDate / disabledTime 的 info.from 是「本次选择中先激活的那一端的值」，
   // 刚打开面板、尚未操作任何一端时为 undefined，而不是另一端的既有值
   const [activatedSides, setActivatedSides] = React.useState<RangeSide[]>([]);
+  // 原型：原生 RangePicker + 模式切换。打开时按现有草稿推断模式：
+  // 只有开始 -> 仅开始（≥），只有结束 -> 仅结束（≤），其余 -> 范围
+  const [rangeMode, setRangeMode] = React.useState<
+    'range' | 'startOnly' | 'endOnly'
+  >(() => {
+    const [s0, e0] = rangeDraft;
+    if (!isEmptyValue(s0) && isEmptyValue(e0)) return 'startOnly';
+    if (isEmptyValue(s0) && !isEmptyValue(e0)) return 'endOnly';
+    return 'range';
+  });
   const currentFieldMeta = `${field.key}:${effectiveRangeType}:${defaultPanelMode}`;
   if (prevFieldMetaRef.current !== currentFieldMeta) {
     prevFieldMetaRef.current = currentFieldMeta;
@@ -987,6 +1001,8 @@ export const BuiltinRangeFields: React.FC<BuiltinRangeFieldsProps> = ({
       userPressEnter?.(event);
       onConfirm();
     };
+    // 原型：digitRange 双 input 连体样式（与 RangePicker / textRange 观感对齐），
+    // 上方保留开始/结束标签行，中间 ~ 分隔，单边选填不变
     return (
       <div
         className={clsx(
@@ -997,15 +1013,22 @@ export const BuiltinRangeFields: React.FC<BuiltinRangeFieldsProps> = ({
         style={wrapperStyle}
         data-testid="compact-filter-range-fields"
       >
-        <div className={clsx(`${compactFilterClassName}-range-field`, hashId)}>
-          <div
-            className={clsx(`${compactFilterClassName}-range-label`, hashId)}
-          >
-            {startLabel}
-          </div>
+        <div
+          className={clsx(`${compactFilterClassName}-range-label-row`, hashId)}
+        >
+          <span>{startLabel}</span>
+          <span>{endLabel}</span>
+        </div>
+        <div
+          className={clsx(`${compactFilterClassName}-range-connected`, hashId)}
+        >
           <InputNumber
             {...(numberProps as React.ComponentProps<typeof InputNumber>)}
-            className={clsx(`${compactFilterClassName}-range-control`, hashId)}
+            className={clsx(
+              `${compactFilterClassName}-range-control`,
+              `${compactFilterClassName}-range-connected-start`,
+              hashId,
+            )}
             disabled={startDisabled}
             status={startStatus}
             id={startId}
@@ -1020,16 +1043,22 @@ export const BuiltinRangeFields: React.FC<BuiltinRangeFieldsProps> = ({
             }
             onPressEnter={handleEnter}
           />
-        </div>
-        <div className={clsx(`${compactFilterClassName}-range-field`, hashId)}>
-          <div
-            className={clsx(`${compactFilterClassName}-range-label`, hashId)}
+          <span
+            aria-hidden
+            className={clsx(
+              `${compactFilterClassName}-range-separator`,
+              hashId,
+            )}
           >
-            {endLabel}
-          </div>
+            ~
+          </span>
           <InputNumber
             {...(numberProps as React.ComponentProps<typeof InputNumber>)}
-            className={clsx(`${compactFilterClassName}-range-control`, hashId)}
+            className={clsx(
+              `${compactFilterClassName}-range-control`,
+              `${compactFilterClassName}-range-connected-end`,
+              hashId,
+            )}
             disabled={endDisabled}
             status={endStatus}
             id={endId}
@@ -1439,239 +1468,344 @@ export const BuiltinRangeFields: React.FC<BuiltinRangeFieldsProps> = ({
     </div>
   ) : null;
 
-  if (effectiveRangeType === 'timeRange') {
-    return (
+  // 原型（方案 A 单层弹层版）：日期/时间类回原生 RangePicker，且不再把
+  // RangePicker 的 input 塞进 CompactFilter 的 Popover 面板（弹层套弹层）。
+  // 点标签直接打开 RangePicker 自己的弹层：input 只作不可见锚点定位在标签
+  // 下方，模式切换 [范围 | ≥ 仅开始 | ≤ 仅结束] 经 panelRender 注入日历
+  // 面板顶部，确定只用原生 OK（needConfirm），取消 = 点外部 / Esc。
+  // 单边选填靠 allowEmpty=[true,true] + disabled 元组锁一端；值格式仍为
+  // [start, end]、单边 undefined，与竖排双控件完全兼容。
+  const nativePresets = presets.length
+    ? presets.map((preset) => ({
+        label: preset.label,
+        value: preset.value as
+          | [Dayjs | null, Dayjs | null]
+          | (() => [Dayjs | null, Dayjs | null]),
+      }))
+    : undefined;
+  const modeDisabled: [boolean, boolean] = [
+    startDisabled || rangeMode === 'endOnly',
+    endDisabled || rangeMode === 'startOnly',
+  ];
+  const nativeAllowEmpty: [boolean, boolean] = allowEmptySides
+    ? [
+        rangeMode === 'startOnly' ? true : allowEmptySides[0],
+        rangeMode === 'endOnly' ? true : allowEmptySides[1],
+      ]
+    : [true, true];
+  const [pickerOpen, setPickerOpen] = React.useState(true);
+  const settledRef = React.useRef(false);
+  const rejectedRef = React.useRef(false);
+  // 带时间时原生 OK 是分段确认：先确认开始端、再确认结束端。
+  // 记录上次分段确认时的草稿，同一草稿再按 OK 才视为单边提交
+  const partConfirmRef = React.useRef<string | null>(null);
+  const pickerRef = React.useRef<{
+    focus: (index?: number) => void;
+  } | null>(null);
+  // 打开 / 切模式时聚焦当前模式可填的一端（仅结束时聚焦结束端，
+  // RangePicker 据此把日历面板定位到结束端）。切模式靠 key 重挂
+  // RangePicker：disabled 元组变化后其内部 activeIndex 仍锁在旧端，
+  // 单靠 focus 切不过去（实测 timeRange 仅结束仍激活开始端）
+  React.useEffect(() => {
+    pickerRef.current?.focus(rangeMode === 'endOnly' ? 1 : 0);
+  }, [rangeMode]);
+  const confirmOnce = (): boolean => {
+    if (settledRef.current) return true;
+    if (onConfirm() === false) {
+      // 确认被拒绝（allowEmpty 显式禁止的端点还空着等）：弹层保持打开，
+      // 吞掉紧随其后的 onOpenChange(false)
+      rejectedRef.current = true;
+      setPickerOpen(true);
+      return false;
+    }
+    settledRef.current = true;
+    return true;
+  };
+  const handleModeChange = (mode: 'range' | 'startOnly' | 'endOnly') => {
+    setRangeMode(mode);
+    const [curStart, curEnd] = rangeDraftRef.current;
+    if (mode === 'startOnly' && !isEmptyValue(curEnd)) {
+      updateRangeDraft([curStart, null]);
+    } else if (mode === 'endOnly' && !isEmptyValue(curStart)) {
+      updateRangeDraft([null, curEnd]);
+    }
+  };
+  const handleNativeCalendarChange = (
+    dates: [Dayjs | null, Dayjs | null] | null,
+    dateStrings: [string, string],
+    info: { range: 'start' | 'end' },
+  ) => {
+    if (settledRef.current) return;
+    // 部分选择（只选了一端）也要进草稿，点原生 OK 时单边值不丢
+    if (dates) {
+      updateRangeDraft([
+        rangeMode === 'endOnly' ? null : (dates[0] ?? null),
+        rangeMode === 'startOnly' ? null : (dates[1] ?? null),
+      ]);
+    }
+    userOnCalendarChange?.(dates ?? [null, null], dateStrings, info);
+    // needConfirm 下原生不会自动跳到另一端（等点 OK），纯日期模式手动
+    // 聚焦另一端恢复「选完开始自动跳结束」；带时间时不跳，先调完本端时间
+    const isDateOnly = effectiveRangeType !== 'timeRange' && !rawShowTime;
+    if (isDateOnly && rangeMode === 'range' && dates) {
+      if (info.range === 'start' && dates[0]) {
+        requestAnimationFrame(() => pickerRef.current?.focus(1));
+      } else if (info.range === 'end' && dates[1] && !dates[0]) {
+        requestAnimationFrame(() => pickerRef.current?.focus(0));
+      }
+    }
+  };
+  const handleNativeChange = (
+    dates: [Dayjs | null, Dayjs | null] | null,
+  ) => {
+    if (settledRef.current) return;
+    const nextPair: [unknown, unknown] = [
+      rangeMode === 'endOnly' ? null : (dates?.[0] ?? null),
+      rangeMode === 'startOnly' ? null : (dates?.[1] ?? null),
+    ];
+    updateRangeDraft(nextPair);
+    // 带时间分段确认的第一次 OK 也会触发 onChange，但那只是确认开始端，
+    // 不是提交整个范围，跳过
+    if (
+      partConfirmRef.current ===
+      `${draftKeyOf(nextPair[0])}|${draftKeyOf(nextPair[1])}`
+    ) {
+      return;
+    }
+    // needConfirm 下 onChange 只在提交时触发（OK / 回车 / presets），
+    // 即确认信号；OK 路径已由 onOk 先行确认，这里靠 settledRef 去重
+    confirmOnce();
+  };
+  const handleNativeOpenChange = (open: boolean) => {
+    userOnOpenChange?.(open);
+    if (open) {
+      setPickerOpen(true);
+      return;
+    }
+    if (rejectedRef.current) {
+      rejectedRef.current = false;
+      setPickerOpen(true);
+      return;
+    }
+    setPickerOpen(false);
+    // 未确认就关闭（点外部 / Esc）= 取消编辑，草稿丢弃、原值保留
+    if (!settledRef.current) onCancel?.();
+  };
+  const modeOptions: {
+    label: string;
+    value: 'range' | 'startOnly' | 'endOnly';
+  }[] = [
+    { label: isZh ? '范围' : 'Range', value: 'range' },
+    { label: isZh ? '≥ 仅开始' : '≥ Start only', value: 'startOnly' },
+    { label: isZh ? '≤ 仅结束' : '≤ End only', value: 'endOnly' },
+  ];
+  const modeSwitch = (
+    <div
+      className={clsx(`${compactFilterClassName}-range-mode`, hashId)}
+      data-testid="compact-filter-range-mode"
+      role="radiogroup"
+      aria-label={isZh ? '范围模式' : 'Range mode'}
+    >
+      {modeOptions.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={rangeMode === option.value}
+          disabled={interactiveDisabled}
+          data-testid={`compact-filter-range-mode-${option.value}`}
+          className={clsx(
+            `${compactFilterClassName}-range-mode-item`,
+            rangeMode === option.value &&
+              `${compactFilterClassName}-range-mode-item-active`,
+            hashId,
+          )}
+          // 阻止 mousedown 把焦点从隐藏锚点输入框抢走导致弹层误关
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => handleModeChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+  const userClassNames = fieldProps.classNames as
+    | Record<string, unknown>
+    | ((info: unknown) => Record<string, unknown> | undefined)
+    | undefined;
+  const userPanelRender = fieldProps.panelRender as
+    ((originPanel: React.ReactNode) => React.ReactNode) | undefined;
+  const userRenderExtraFooter = fieldProps.renderExtraFooter as
+    ((mode: string) => React.ReactNode) | undefined;
+  const bothEmpty = isEmptyValue(startDay) && isEmptyValue(endDay);
+  const showClear =
+    fieldProps.allowClear !== false && !interactiveDisabled;
+  const nativeRangeProps = {
+    ...omit(fieldProps, [
+      'value',
+      'defaultValue',
+      'onChange',
+      'onCalendarChange',
+      'onOk',
+      'onOpenChange',
+      'placeholder',
+      'allowEmpty',
+      'allowClear',
+      'disabled',
+      'style',
+      'className',
+      'status',
+      'presets',
+      'ranges',
+      'separator',
+      'picker',
+      'showTime',
+      'open',
+      'defaultOpen',
+      'needConfirm',
+      'panelRender',
+      'renderExtraFooter',
+      'autoFocus',
+      'classNames',
+      'placement',
+      'popupAlign',
+    ]),
+    ref: pickerRef,
+    // input 只作定位锚点：不可见、不占位、不留怪框，弹层是唯一可见层
+    className: clsx(
+      `${compactFilterClassName}-range-native-anchor`,
+      wrapperClassName,
+      hashId,
+    ),
+    style: wrapperStyle,
+    value: [startDay, endDay] as [Dayjs | null, Dayjs | null],
+    placeholder: [startPlaceholder, endPlaceholder] as [string, string],
+    separator: (fieldProps.separator as React.ReactNode) ?? '~',
+    disabled: modeDisabled,
+    allowEmpty: nativeAllowEmpty,
+    allowClear: false,
+    status:
+      startRejected || endRejected || lockedOrderInvalid
+        ? ('error' as const)
+        : inheritedStatus,
+    presets: nativePresets,
+    open: pickerOpen,
+    placement: (fieldProps.placement as string | undefined) ?? 'bottomLeft',
+    // 窄屏时弹层贴视口左缘（style.ts 媒体查询），不被锚点位置顶出屏幕
+    classNames: (info: unknown) => {
+      const resolved =
+        typeof userClassNames === 'function'
+          ? userClassNames(info)
+          : userClassNames;
+      const popup = resolved?.popup;
+      const popupObj =
+        popup && typeof popup === 'object'
+          ? (popup as Record<string, unknown>)
+          : undefined;
+      return {
+        ...resolved,
+        popup: {
+          ...popupObj,
+          root: clsx(
+            typeof popup === 'string'
+              ? popup
+              : (popupObj?.root as string | undefined),
+            `${compactFilterClassName}-range-native-dropdown`,
+            hashId,
+          ),
+        },
+      };
+    },
+    // 确定只用原生 OK（与 showTime / timeRange 一致），不再叠面板页脚
+    needConfirm: true,
+    onCalendarChange: handleNativeCalendarChange,
+    onChange: handleNativeChange,
+    onOk: () => {
+      const isDateOnly = effectiveRangeType !== 'timeRange' && !rawShowTime;
+      const [curStart, curEnd] = rangeDraftRef.current;
+      const oneSideOnly =
+        isEmptyValue(curStart) !== isEmptyValue(curEnd);
+      if (!isDateOnly && rangeMode === 'range' && oneSideOnly) {
+        const draftKey = `${draftKeyOf(curStart)}|${draftKeyOf(curEnd)}`;
+        if (partConfirmRef.current !== draftKey) {
+          partConfirmRef.current = draftKey;
+          // 分段确认：跳到空着的另一端继续选，不提交
+          requestAnimationFrame(() => {
+            pickerRef.current?.focus(isEmptyValue(curStart) ? 0 : 1);
+          });
+          return;
+        }
+      }
+      confirmOnce();
+    },
+    onOpenChange: handleNativeOpenChange,
+    panelRender: (originPanel: React.ReactNode) => (
       <div
-        className={clsx(
-          `${compactFilterClassName}-range-fields`,
-          wrapperClassName,
-          hashId,
-        )}
-        style={wrapperStyle}
-        data-testid="compact-filter-range-fields"
+        className={clsx(`${compactFilterClassName}-range-native-panel`, hashId)}
+        data-testid="compact-filter-range-native-panel"
       >
-        {presetStrip}
-        <div className={clsx(`${compactFilterClassName}-range-field`, hashId)}>
-          <div
-            className={clsx(`${compactFilterClassName}-range-label`, hashId)}
-          >
-            {startLabel}
-          </div>
-          <TimePicker
-            {...(sharedPickerProps as React.ComponentProps<typeof TimePicker>)}
-            className={clsx(`${compactFilterClassName}-range-control`, hashId)}
-            id={startId}
-            disabled={startDisabled}
-            status={startStatus}
-            aria-label={startLabel}
-            placeholder={startPlaceholder}
-            allowClear={startAllowClear}
-            value={startDay}
-            defaultPickerValue={startDefaultPickerValue}
-            pickerValue={startPickerValue}
-            defaultOpenValue={resolveSideTuple<Dayjs>(
-              fieldProps.defaultOpenValue,
-              0,
+        <div
+          className={clsx(
+            `${compactFilterClassName}-range-native-header`,
+            hashId,
+          )}
+        >
+          <span
+            className={clsx(
+              `${compactFilterClassName}-range-native-title`,
+              hashId,
             )}
-            onPanelChange={handleStartPanelChange}
-            onPickerValueChange={handleStartPickerValueChange}
-            onFocus={handleStartFocus}
-            onOpenChange={handleStartOpenChange}
-            disabledTime={
-              adaptDisabledTime(
-                fieldProps.disabledTime,
-                'start',
-                startFrom,
-              ) as React.ComponentProps<typeof TimePicker>['disabledTime']
-            }
-            cellRender={
-              startCellRender as React.ComponentProps<
-                typeof TimePicker
-              >['cellRender']
-            }
-            onChange={(value, dateString) =>
-              handleStartChange(
-                value,
-                typeof dateString === 'string' ? dateString : null,
-              )
-            }
-          />
-        </div>
-        <div className={clsx(`${compactFilterClassName}-range-field`, hashId)}>
-          <div
-            className={clsx(`${compactFilterClassName}-range-label`, hashId)}
           >
-            {endLabel}
-          </div>
-          <TimePicker
-            {...(sharedPickerProps as React.ComponentProps<typeof TimePicker>)}
-            className={clsx(`${compactFilterClassName}-range-control`, hashId)}
-            id={endId}
-            disabled={endDisabled}
-            status={endStatus}
-            aria-label={endLabel}
-            placeholder={endPlaceholder}
-            allowClear={endAllowClear}
-            value={endDay}
-            defaultPickerValue={endDefaultPickerValue}
-            pickerValue={endPickerValue}
-            defaultOpenValue={resolveSideTuple<Dayjs>(
-              fieldProps.defaultOpenValue,
-              1,
-            )}
-            onPanelChange={handleEndPanelChange}
-            onPickerValueChange={handleEndPickerValueChange}
-            onFocus={handleEndFocus}
-            onOpenChange={handleEndOpenChange}
-            disabledTime={
-              adaptDisabledTime(
-                fieldProps.disabledTime,
-                'end',
-                endFrom,
-              ) as React.ComponentProps<typeof TimePicker>['disabledTime']
-            }
-            cellRender={
-              endCellRender as React.ComponentProps<
-                typeof TimePicker
-              >['cellRender']
-            }
-            onChange={(value, dateString) =>
-              handleEndChange(
-                value,
-                typeof dateString === 'string' ? dateString : null,
-              )
-            }
-          />
+            {field.label}
+          </span>
+          {modeSwitch}
         </div>
         {rangeErrorNode}
+        {userPanelRender ? userPanelRender(originPanel) : originPanel}
       </div>
-    );
-  }
+    ),
+    renderExtraFooter: (mode: string) => (
+      <>
+        {showClear ? (
+          <button
+            type="button"
+            disabled={bothEmpty}
+            data-testid="compact-filter-range-clear"
+            className={clsx(
+              `${compactFilterClassName}-range-native-clear`,
+              hashId,
+            )}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              // 与原生 allowClear 一致：清除即提交双空、移除条件
+              // （双空时原生 OK 是禁用态，走不了 OK 确认）
+              updateRangeDraft([null, null]);
+              confirmOnce();
+            }}
+          >
+            {intl.getMessage('form.compactFilter.clear', isZh ? '清除' : 'Clear')}
+          </button>
+        ) : null}
+        {userRenderExtraFooter?.(mode)}
+      </>
+    ),
+  };
 
-  return (
-    <div
-      className={clsx(
-        `${compactFilterClassName}-range-fields`,
-        wrapperClassName,
-        hashId,
-      )}
-      style={wrapperStyle}
-      data-testid="compact-filter-range-fields"
-    >
-      {presetStrip}
-      <div className={clsx(`${compactFilterClassName}-range-field`, hashId)}>
-        <div className={clsx(`${compactFilterClassName}-range-label`, hashId)}>
-          {startLabel}
-        </div>
-        <DatePicker
-          {...(sharedPickerProps as React.ComponentProps<typeof DatePicker>)}
-          picker={pickerMode}
-          mode={startControlledMode}
-          showTime={resolveSideShowTime(rawShowTime, 0)}
-          className={clsx(`${compactFilterClassName}-range-control`, hashId)}
-          id={startId}
-          disabled={startDisabled}
-          status={startStatus}
-          aria-label={startLabel}
-          placeholder={startPlaceholder}
-          allowClear={startAllowClear}
-          value={startDay}
-          defaultPickerValue={startDefaultPickerValue}
-          defaultOpenValue={resolveSideTuple<Dayjs>(
-            fieldProps.defaultOpenValue,
-            0,
-          )}
-          pickerValue={startPickerValue}
-          onPanelChange={handleStartPanelChange}
-          onPickerValueChange={handleStartPickerValueChange}
-          onFocus={handleStartFocus}
-          onOpenChange={handleStartOpenChange}
-          disabledTime={adaptDisabledTime(
-            fieldProps.disabledTime,
-            'start',
-            startFrom,
-          )}
-          cellRender={
-            startCellRender as React.ComponentProps<
-              typeof DatePicker
-            >['cellRender']
-          }
-          disabledDate={(current, info) =>
-            Boolean(
-              userDisabledDate?.(current, {
-                ...(info as Record<string, unknown> | undefined),
-                from: startFrom ?? undefined,
-              }),
-            ) ||
-            (enforceOrder && endDay && unit
-              ? compareDateByUnit(current, endDay, unit, antdPickerLocale) > 0
-              : false)
-          }
-          onChange={(value, dateString) =>
-            handleStartChange(
-              (value as Dayjs | null) ?? null,
-              typeof dateString === 'string' ? dateString : null,
-            )
-          }
-        />
-      </div>
-      <div className={clsx(`${compactFilterClassName}-range-field`, hashId)}>
-        <div className={clsx(`${compactFilterClassName}-range-label`, hashId)}>
-          {endLabel}
-        </div>
-        <DatePicker
-          {...(sharedPickerProps as React.ComponentProps<typeof DatePicker>)}
-          picker={pickerMode}
-          mode={endControlledMode}
-          showTime={resolveSideShowTime(rawShowTime, 1)}
-          className={clsx(`${compactFilterClassName}-range-control`, hashId)}
-          id={endId}
-          disabled={endDisabled}
-          status={endStatus}
-          aria-label={endLabel}
-          placeholder={endPlaceholder}
-          allowClear={endAllowClear}
-          value={endDay}
-          defaultPickerValue={endDefaultPickerValue}
-          defaultOpenValue={resolveSideTuple<Dayjs>(
-            fieldProps.defaultOpenValue,
-            1,
-          )}
-          pickerValue={endPickerValue}
-          onPanelChange={handleEndPanelChange}
-          onPickerValueChange={handleEndPickerValueChange}
-          onFocus={handleEndFocus}
-          onOpenChange={handleEndOpenChange}
-          disabledTime={adaptDisabledTime(
-            fieldProps.disabledTime,
-            'end',
-            endFrom,
-          )}
-          cellRender={
-            endCellRender as React.ComponentProps<
-              typeof DatePicker
-            >['cellRender']
-          }
-          disabledDate={(current, info) =>
-            Boolean(
-              userDisabledDate?.(current, {
-                ...(info as Record<string, unknown> | undefined),
-                from: endFrom ?? undefined,
-              }),
-            ) ||
-            (enforceOrder && startDay && unit
-              ? compareDateByUnit(current, startDay, unit, antdPickerLocale) < 0
-              : false)
-          }
-          onChange={(value, dateString) =>
-            handleEndChange(
-              (value as Dayjs | null) ?? null,
-              typeof dateString === 'string' ? dateString : null,
-            )
-          }
-        />
-      </div>
-      {rangeErrorNode}
-    </div>
+  return effectiveRangeType === 'timeRange' ? (
+    <TimePicker.RangePicker
+      key={rangeMode}
+      {...(nativeRangeProps as React.ComponentProps<
+        typeof TimePicker.RangePicker
+      >)}
+    />
+  ) : (
+    <DatePicker.RangePicker
+      key={rangeMode}
+      {...(nativeRangeProps as React.ComponentProps<
+        typeof DatePicker.RangePicker
+      >)}
+      picker={pickerMode}
+      showTime={rawShowTime as boolean | Record<string, unknown>}
+    />
   );
 };
